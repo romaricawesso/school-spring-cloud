@@ -1,0 +1,43 @@
+server:
+  port: 8082   # 8081 est déjà pris sur cette machine (agent McAfee)
+
+spring:
+  application:
+    name: departement-service
+
+  # Config Server optionnel : le service démarre même si le config-server n'est pas lancé
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  datasource:
+    url: jdbc:h2:mem:departement-db
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    open-in-view: false
+
+eureka:
+  client:
+    enabled: false   # Eureka désactivé pour l'instant (remettre à true quand le serveur Eureka sera prêt)
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+    register-with-eureka: true
+    fetch-registry: true
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
