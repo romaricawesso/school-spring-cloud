@@ -27,9 +27,15 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.CONFLICT, ex.getMessage(), request);
     }
 
-    // Filet de sécurité : toute autre erreur imprévue → 500
+    // Filet de sécurité : toute autre erreur
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleOther(Exception ex, HttpServletRequest request) {
+        // Erreurs "normales" de Spring MVC (URL inexistante → 404, mauvaise méthode → 405, ...) :
+        // elles connaissent déjà leur code HTTP, on le garde au lieu de renvoyer 500
+        if (ex instanceof org.springframework.web.ErrorResponse springError) {
+            HttpStatus status = HttpStatus.valueOf(springError.getStatusCode().value());
+            return build(status, springError.getBody().getDetail(), request);
+        }
         return build(HttpStatus.INTERNAL_SERVER_ERROR, "Erreur interne du serveur", request);
     }
 
