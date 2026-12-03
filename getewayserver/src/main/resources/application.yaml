@@ -1,0 +1,73 @@
+server:
+  port: 8080   # point d'entrée unique : les clients n'appellent plus que ce port
+
+spring:
+  application:
+    name: getewayserver
+
+  # Config Server optionnel : la passerelle démarre même si le config-server n'est pas lancé
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  cloud:
+    loadbalancer:
+      cache:
+        ttl: 5s   # liste des instances gardée en cache 5 s (défaut 35 s)
+
+    gateway:
+      server:
+        webflux:
+          # Routes explicites : lb:// = résolution via Eureka + répartition de charge
+          routes:
+            - id: departement-service
+              uri: lb://departement-service
+              predicates:
+                - Path=/api/departements/**
+
+            - id: teacher-service
+              uri: lb://teacher-service
+              predicates:
+                - Path=/api/teachers/**
+
+          # Tolérance aux pannes : un GET qui échoue (instance arrêtée, 502/503/504)
+          # est rejoué automatiquement, le load balancer choisissant une autre instance
+          default-filters:
+            - name: Retry
+              args:
+                retries: 2
+                methods: GET
+                statuses: BAD_GATEWAY, SERVICE_UNAVAILABLE, GATEWAY_TIMEOUT
+                exceptions: java.io.IOException, java.net.ConnectException, java.util.concurrent.TimeoutException
+                backoff:
+                  firstBackoff: 50ms
+                  maxBackoff: 500ms
+                  factor: 2
+
+          # Routes automatiques pour tout service enregistré dans Eureka :
+          # http://localhost:8080/<nom-du-service>/... (ex. /departement-service/api/departements)
+          discovery:
+            locator:
+              enabled: true
+              lower-case-service-id: true
+
+eureka:
+  client:
+    enabled: true
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+    register-with-eureka: true
+    fetch-registry: true
+    registry-fetch-interval-seconds: 5        # relit le registre toutes les 5 s (défaut 30 s)
+  instance:
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5      # heartbeat toutes les 5 s (défaut 30 s)
+    lease-expiration-duration-in-seconds: 15  # déclaré mort après 15 s sans heartbeat (défaut 90 s)
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway   # /actuator/gateway/routes liste les routes actives
+  endpoint:
+    gateway:
+      access: read-only
