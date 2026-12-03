@@ -33,8 +33,11 @@ eureka:
       defaultZone: http://localhost:8761/eureka
     register-with-eureka: true
     fetch-registry: true
+    registry-fetch-interval-seconds: 5        # relit le registre toutes les 5 s (défaut 30 s)
   instance:
     prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5      # heartbeat toutes les 5 s (défaut 30 s)
+    lease-expiration-duration-in-seconds: 15  # déclaré mort après 15 s sans heartbeat (défaut 90 s)
 
 management:
   endpoints:

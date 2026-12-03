@@ -5,11 +5,9 @@ spring:
   application:
     name: eurekaserver
 
-  # Config Server optionnel : le serveur démarre même si le config-server n'est pas lancé
-  config:
-    import: optional:configserver:http://localhost:8888
-
 eureka:
+  instance:
+    hostname: localhost
   client:
     # C'est le serveur lui-même : il ne s'enregistre pas et ne lit pas le registre
     register-with-eureka: false
@@ -18,3 +16,13 @@ eureka:
     # En dev, on désactive le mode "self-preservation" pour que les services
     # arrêtés disparaissent rapidement du tableau de bord
     enable-self-preservation: false
+    # Nettoyage des instances expirées toutes les 5 s (défaut 60 s)
+    eviction-interval-timer-in-ms: 5000
+    # Cache de réponse du registre rafraîchi toutes les 5 s (défaut 30 s)
+    response-cache-update-interval-ms: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
