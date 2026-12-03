@@ -2,30 +2,43 @@
 
 Application de gestion scolaire en **microservices** avec **Spring Boot 4** et **Spring Cloud**.
 
-Le projet contient deux services indépendants, chacun avec sa propre base de données :
+Le projet contient :
 
+- **eurekaserver** : l'annuaire des services (Eureka). Chaque service s'y enregistre, et les autres le retrouvent par son nom
 - **departement-service** gère les départements (Informatique, Mathématiques…)
 - **teacher-service** gère les enseignants et récupère les informations de leur département auprès du `departement-service` via **OpenFeign**
+
+Chaque service métier a sa propre base de données.
 
 ---
 
 ## Architecture
 
 ```
-                     ┌──────────────────────────┐
-   Client  ────────► │     teacher-service      │
- (Postman,           │        port 8083         │
-  navigateur)        │  H2 : teacher-db         │
-                     └────────────┬─────────────┘
-                                  │ OpenFeign
-                                  │ GET /api/departements/code/{depCode}
-                                  ▼
-   Client  ────────► ┌──────────────────────────┐
-                     │   departement-service    │
-                     │        port 8082         │
-                     │  H2 : departement-db     │
-                     └──────────────────────────┘
+                                         ┌──────────────────────────┐
+                    ┌─── s'enregistre ──►│       eurekaserver       │
+                    │                    │        port 8761         │
+                    │     ┌─ s'enregistre│  (annuaire des services) │
+                    │     │  + demande   └──────────────────────────┘
+                    │     │  l'adresse de
+                    │     │  departement-service
+                    │     │
+                    │   ┌─┴────────────────────────┐
+   Client  ─────────┼──►│     teacher-service      │
+ (Postman,          │   │        port 8083         │
+  navigateur)       │   │  H2 : teacher-db         │
+                    │   └────────────┬─────────────┘
+                    │                │ OpenFeign
+                    │                │ GET /api/departements/code/{depCode}
+                    │                ▼
+   Client  ─────────┼──►┌──────────────────────────┐
+                    └───┤   departement-service    │
+                        │        port 8082         │
+                        │  H2 : departement-db     │
+                        └──────────────────────────┘
 ```
+
+Le `teacher-service` ne connaît pas l'adresse du `departement-service` : OpenFeign la demande à Eureka à partir de son nom (`departement-service`).
 
 Chaque service est organisé en couches :
 
@@ -48,7 +61,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 |---|---|
 | Java 21 | langage |
 | Spring Boot 4.2 | base des microservices |
-| Spring Cloud 2026.0 | OpenFeign, Config client, Eureka client |
+| Spring Cloud 2026.0 | Eureka (serveur + clients), OpenFeign, Config client |
 | Spring Data JPA | accès aux données |
 | H2 | base de données en mémoire |
 | Lombok | réduction du code (getters, builders…) |
@@ -60,21 +73,29 @@ client/          → client OpenFeign (teacher-service uniquement)
 
 **Prérequis :** Java 21. Maven n'est pas nécessaire grâce au wrapper `mvnw`.
 
-Lancer **d'abord** le `departement-service`, puis le `teacher-service` :
+Lancer les services **dans cet ordre** :
 
 ```bash
-# Terminal 1
-cd departement-service
+# Terminal 1 : l'annuaire en premier
+cd eurekaserver
 ./mvnw spring-boot:run
 
 # Terminal 2
+cd departement-service
+./mvnw spring-boot:run
+
+# Terminal 3
 cd teacher-service
 ./mvnw spring-boot:run
 ```
 
 Sous Windows (cmd / PowerShell), utiliser `mvnw.cmd` à la place de `./mvnw`.
 
-On peut aussi lancer `DepartementServiceApplication` puis `TeacherServiceApplication` directement depuis IntelliJ.
+On peut aussi lancer `EurekaserverApplication`, `DepartementServiceApplication` puis `TeacherServiceApplication` directement depuis IntelliJ.
+
+Le tableau de bord Eureka est sur **http://localhost:8761** : `DEPARTEMENT-SERVICE` et `TEACHER-SERVICE` doivent y apparaître.
+
+> Juste après le démarrage, il faut parfois attendre **jusqu'à 30 secondes** que le `teacher-service` voie le `departement-service` dans Eureka. Pendant ce temps, `depName` peut valoir `null` et `/api/teachers/{id}/departement` peut répondre 503.
 
 Au démarrage, un `CommandLineRunner` insère des données de test :
 
@@ -175,14 +196,14 @@ Les erreurs sont interceptées par un `@RestControllerAdvice` (`GlobalExceptionH
 Chaque service a son `src/main/resources/application.yaml` :
 
 - **Config Server** : `optional:configserver:http://localhost:8888`. Le service démarre même si le Config Server n'est pas lancé.
-- **Eureka** : désactivé pour l'instant (`eureka.client.enabled: false`).
-- **teacher-service** : l'URL du `departement-service` est définie par `departement-service.url` (par défaut `http://localhost:8082`).
+- **Eureka** : chaque service s'enregistre sur `http://localhost:8761/eureka`. Le `teacher-service` trouve le `departement-service` par son nom : `@FeignClient(name = "departement-service")`, sans URL en dur.
+- **eurekaserver** : `register-with-eureka: false` et `fetch-registry: false` (c'est le serveur lui-même). `enable-self-preservation: false` en dev, pour que les services arrêtés disparaissent vite du tableau de bord.
 
 ---
 
 ## Prochaines étapes
 
-- [ ] Eureka Server (découverte des services). Une fois activé, retirer `url` de `@FeignClient` pour que Feign trouve le service par son nom.
+- [x] Eureka Server (découverte des services)
 - [ ] Config Server (configuration centralisée)
 - [ ] API Gateway (point d'entrée unique)
 - [ ] Validation des DTO (`@NotBlank`, `@Valid`…)

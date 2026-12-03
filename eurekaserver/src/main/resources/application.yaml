@@ -1,0 +1,20 @@
+server:
+  port: 8761   # port standard d'Eureka
+
+spring:
+  application:
+    name: eurekaserver
+
+  # Config Server optionnel : le serveur démarre même si le config-server n'est pas lancé
+  config:
+    import: optional:configserver:http://localhost:8888
+
+eureka:
+  client:
+    # C'est le serveur lui-même : il ne s'enregistre pas et ne lit pas le registre
+    register-with-eureka: false
+    fetch-registry: false
+  server:
+    # En dev, on désactive le mode "self-preservation" pour que les services
+    # arrêtés disparaissent rapidement du tableau de bord
+    enable-self-preservation: false

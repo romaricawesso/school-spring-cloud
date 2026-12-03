@@ -65,8 +65,8 @@ public class TeacherServiceImpl implements TeacherService {
             // Le departement-service a répondu 404 (→ 404)
             throw new DepartementNotFoundException(
                     "Département introuvable avec le code " + teacher.getDepCode());
-        } catch (RetryableException ex) {
-            // Aucune réponse : service arrêté ou injoignable (→ 503)
+        } catch (RetryableException | FeignException.ServiceUnavailable ex) {
+            // Service injoignable, ou aucune instance enregistrée dans Eureka (→ 503)
             throw new DepartementServiceUnavailableException(
                     "Le departement-service est indisponible, réessayez plus tard", ex);
         }
