@@ -4,6 +4,7 @@ Application de gestion scolaire en **microservices** avec **Spring Boot 4** et *
 
 Le projet contient :
 
+- **getewayserver** : la passerelle API (Spring Cloud Gateway). C'est le **point d'entrée unique** : les clients n'appellent que `http://localhost:8080`, et la passerelle transmet chaque requête au bon service
 - **eurekaserver** : l'annuaire des services (Eureka). Chaque service s'y enregistre, et les autres le retrouvent par son nom
 - **departement-service** gère les départements (Informatique, Mathématiques…)
 - **teacher-service** gère les enseignants et récupère les informations de leur département auprès du `departement-service` via **OpenFeign**
@@ -15,32 +16,36 @@ Chaque service métier a sa propre base de données.
 ## Architecture
 
 ```
-                                         ┌──────────────────────────┐
-                    ┌─── s'enregistre ──►│       eurekaserver       │
-                    │                    │        port 8761         │
-                    │     ┌─ s'enregistre│  (annuaire des services) │
-                    │     │  + demande   └──────────────────────────┘
-                    │     │  l'adresse de
-                    │     │  departement-service
-                    │     │
-                    │   ┌─┴────────────────────────┐
-   Client  ─────────┼──►│     teacher-service      │
- (Postman,          │   │        port 8083         │
-  navigateur)       │   │  H2 : teacher-db         │
-                    │   └────────────┬─────────────┘
-                    │                │ OpenFeign
-                    │                │ GET /api/departements/code/{depCode}
-                    │                ▼
-   Client  ─────────┼──►┌──────────────────────────┐
-                    └───┤   departement-service    │
-                        │        port 8082         │
-                        │  H2 : departement-db     │
-                        └──────────────────────────┘
+                         Client (Postman, navigateur, front-end)
+                                        │
+                                        │  http://localhost:8080/api/...
+                                        ▼
+                         ┌──────────────────────────────┐
+                         │         getewayserver        │
+                         │           port 8080          │
+                         │   routage + load balancing   │
+                         │   + retry en cas de panne    │
+                         └──────┬────────────────┬──────┘
+               /api/teachers/** │                │ /api/departements/**
+                                ▼                ▼
+   ┌──────────────────────────┐   OpenFeign   ┌──────────────────────────┐
+   │     teacher-service      │──────────────►│   departement-service    │
+   │        port 8083         │  GET /api/    │  port 8082 (+ 8089, ...) │
+   │  H2 : teacher-db         │  departements │  H2 : departement-db     │
+   └────────────┬─────────────┘  /code/{code} └────────────┬─────────────┘
+                │                                          │
+                │      s'enregistrent + lisent le registre │
+                ▼                                          ▼
+                         ┌──────────────────────────────┐
+                         │         eurekaserver         │◄── la passerelle
+                         │           port 8761          │    s'y enregistre
+                         │    (annuaire des services)   │    aussi
+                         └──────────────────────────────┘
 ```
 
-Le `teacher-service` ne connaît pas l'adresse du `departement-service` : OpenFeign la demande à Eureka à partir de son nom (`departement-service`).
+Aucun service ne connaît l'adresse d'un autre : la passerelle (`lb://departement-service`) et OpenFeign (`@FeignClient(name = "departement-service")`) demandent à Eureka la liste des instances à partir du **nom** du service, puis répartissent les appels entre elles.
 
-Chaque service est organisé en couches :
+Chaque service métier est organisé en couches :
 
 ```
 controller/      → endpoints REST (reçoit / renvoie des DTO)
@@ -61,11 +66,24 @@ client/          → client OpenFeign (teacher-service uniquement)
 |---|---|
 | Java 21 | langage |
 | Spring Boot 4.2 | base des microservices |
-| Spring Cloud 2026.0 | Eureka (serveur + clients), OpenFeign, Config client |
+| Spring Cloud 2026.0 | Gateway, Eureka (serveur + clients), OpenFeign, LoadBalancer, Config client |
+| Spring Retry | nouvel essai sur une autre instance en cas de panne (teacher-service) |
 | Spring Data JPA | accès aux données |
 | H2 | base de données en mémoire |
 | Lombok | réduction du code (getters, builders…) |
 | Maven | build (wrapper `mvnw` inclus dans chaque service) |
+
+---
+
+## Ports
+
+| Service | Port |
+|---|---|
+| getewayserver | **8080** |
+| eurekaserver | 8761 |
+| departement-service | 8082 (2ᵉ instance : 8089) |
+| teacher-service | 8083 |
+| Config Server *(optionnel, pas encore créé)* | 8888 |
 
 ---
 
@@ -87,15 +105,33 @@ cd departement-service
 # Terminal 3
 cd teacher-service
 ./mvnw spring-boot:run
+
+# Terminal 4 : la passerelle en dernier
+cd getewayserver
+./mvnw spring-boot:run
 ```
 
 Sous Windows (cmd / PowerShell), utiliser `mvnw.cmd` à la place de `./mvnw`.
 
-On peut aussi lancer `EurekaserverApplication`, `DepartementServiceApplication` puis `TeacherServiceApplication` directement depuis IntelliJ.
+On peut aussi lancer `EurekaserverApplication`, `DepartementServiceApplication`, `TeacherServiceApplication` puis `GetewayserverApplication` directement depuis IntelliJ. Si IntelliJ affiche *« module not specified »* ou *« Java file is located outside of the module source root »*, faire un clic droit sur le `pom.xml` du service → **Add as Maven Project**.
 
-Le tableau de bord Eureka est sur **http://localhost:8761** : `DEPARTEMENT-SERVICE` et `TEACHER-SERVICE` doivent y apparaître.
+Le tableau de bord Eureka est sur **http://localhost:8761** : `DEPARTEMENT-SERVICE`, `TEACHER-SERVICE` et `GETEWAYSERVER` doivent y apparaître.
 
-> Juste après le démarrage, il faut parfois attendre **jusqu'à 30 secondes** que le `teacher-service` voie le `departement-service` dans Eureka. Pendant ce temps, `depName` peut valoir `null` et `/api/teachers/{id}/departement` peut répondre 503.
+> Juste après le démarrage, il faut attendre **quelques secondes** (environ 5 à 10 s) que les services se voient dans Eureka. Pendant ce temps, la passerelle peut répondre 503 et `depName` peut valoir `null`.
+
+### Lancer une 2ᵉ instance de departement-service
+
+Pour la répartition de charge et la tolérance aux pannes :
+
+```bash
+cd departement-service
+./mvnw clean package -DskipTests
+java -jar target/departement-service-0.0.1-SNAPSHOT.jar --server.port=8089
+```
+
+Les deux instances apparaissent dans Eureka sous `DEPARTEMENT-SERVICE`, et les appels sont répartis entre elles. Chaque instance a sa propre base H2 en mémoire.
+
+### Données de test
 
 Au démarrage, un `CommandLineRunner` insère des données de test :
 
@@ -109,18 +145,20 @@ Au démarrage, un `CommandLineRunner` insère des données de test :
 
 ---
 
-## Endpoints
+## Endpoints (via la passerelle)
 
-### departement-service — `http://localhost:8082`
+Tous les appels passent par **`http://localhost:8080`**. La passerelle choisit l'instance du service dans Eureka.
+
+### Départements — `http://localhost:8080/api/departements`
 
 | Méthode | URL | Description | Code |
 |---|---|---|---|
-| `POST` | `/api/departements` | créer un département | 201 |
-| `GET` | `/api/departements` | lister les départements | 200 |
-| `GET` | `/api/departements/{id}` | trouver par id | 200 |
-| `GET` | `/api/departements/code/{depCode}` | trouver par code | 200 |
-| `PUT` | `/api/departements/{id}` | modifier | 200 |
-| `DELETE` | `/api/departements/{id}` | supprimer | 204 |
+| `POST` | http://localhost:8080/api/departements | créer un département | 201 |
+| `GET` | http://localhost:8080/api/departements | lister les départements | 200 |
+| `GET` | http://localhost:8080/api/departements/{id} | trouver par id (ex. `/1`) | 200 |
+| `GET` | http://localhost:8080/api/departements/code/{depCode} | trouver par code (ex. `/code/INFO`) | 200 |
+| `PUT` | http://localhost:8080/api/departements/{id} | modifier | 200 |
+| `DELETE` | http://localhost:8080/api/departements/{id} | supprimer | 204 |
 
 Exemple de body pour `POST` / `PUT` :
 
@@ -128,17 +166,17 @@ Exemple de body pour `POST` / `PUT` :
 { "depName": "Chimie", "depCode": "CHIM" }
 ```
 
-### teacher-service — `http://localhost:8083`
+### Enseignants — `http://localhost:8080/api/teachers`
 
 | Méthode | URL | Description | Code |
 |---|---|---|---|
-| `POST` | `/api/teachers` | créer un enseignant | 201 |
-| `GET` | `/api/teachers` | lister les enseignants | 200 |
-| `GET` | `/api/teachers/{id}` | trouver par id | 200 |
-| `GET` | `/api/teachers/lastname/{lastName}` | chercher par nom (insensible à la casse) | 200 |
-| `GET` | `/api/teachers/{id}/departement` | enseignant + département complet | 200 |
-| `PUT` | `/api/teachers/{id}` | modifier | 200 |
-| `DELETE` | `/api/teachers/{id}` | supprimer | 204 |
+| `POST` | http://localhost:8080/api/teachers | créer un enseignant | 201 |
+| `GET` | http://localhost:8080/api/teachers | lister les enseignants | 200 |
+| `GET` | http://localhost:8080/api/teachers/{id} | trouver par id | 200 |
+| `GET` | http://localhost:8080/api/teachers/lastname/{lastName} | chercher par nom, insensible à la casse (ex. `/lastname/Dupont`) | 200 |
+| `GET` | http://localhost:8080/api/teachers/{id}/departement | enseignant + département complet (appel OpenFeign) | 200 |
+| `PUT` | http://localhost:8080/api/teachers/{id} | modifier | 200 |
+| `DELETE` | http://localhost:8080/api/teachers/{id} | supprimer | 204 |
 
 Exemple de body pour `POST` / `PUT` :
 
@@ -153,6 +191,63 @@ Exemple de réponse : le `depName` est récupéré auprès du `departement-servi
 ```
 
 Si le département n'existe pas ou si le `departement-service` est arrêté, `depName` vaut `null`, mais la réponse est quand même renvoyée.
+
+### Routes automatiques par nom de service
+
+Grâce au *discovery locator*, chaque service enregistré dans Eureka est aussi joignable avec son nom en préfixe :
+
+- http://localhost:8080/departement-service/api/departements
+- http://localhost:8080/teacher-service/api/teachers
+
+> Ces routes exposent **tous** les services présents dans Eureka. Pour ne garder que les routes explicites, voir le profil `routes-only` dans `getewayserver/application-example.yaml`.
+
+### Accès direct aux services (debug uniquement)
+
+| Service | URL directe |
+|---|---|
+| departement-service | http://localhost:8082/api/departements (2ᵉ instance : http://localhost:8089/api/departements) |
+| teacher-service | http://localhost:8083/api/teachers |
+
+---
+
+## Supervision
+
+| Lien | Contenu |
+|---|---|
+| http://localhost:8761 | tableau de bord Eureka (instances enregistrées) |
+| http://localhost:8080/actuator/gateway/routes | routes actives de la passerelle |
+| http://localhost:8080/actuator/health | état de la passerelle |
+| http://localhost:8082/actuator/health | état du departement-service |
+| http://localhost:8083/actuator/health | état du teacher-service |
+| http://localhost:8761/actuator/health | état du serveur Eureka |
+
+---
+
+## Tolérance aux pannes
+
+Quand une instance de `departement-service` tombe, les appels continuent de réussir grâce à deux mécanismes :
+
+1. **Nouvel essai sur une autre instance**
+   - dans la **passerelle** : filtre `Retry` sur les `GET` (2 essais) en cas d'erreur réseau ou de réponse 502 / 503 / 504 ;
+   - dans **teacher-service** : `spring-retry` + `spring.cloud.loadbalancer.retry`, pour que l'appel OpenFeign reparte vers une autre instance.
+2. **Délais Eureka raccourcis** pour retirer vite les instances mortes :
+
+| Réglage | Valeur | Défaut |
+|---|---|---|
+| heartbeat des services | 5 s | 30 s |
+| instance déclarée morte après | 15 s sans heartbeat | 90 s |
+| relecture du registre par les clients | 5 s | 30 s |
+| nettoyage du registre (serveur Eureka) | 5 s | 60 s |
+| cache des instances du load balancer | 5 s | 35 s |
+
+**Test réalisé** (2 instances de `departement-service`, l'une arrêtée brutalement) :
+
+| | Avant | Après |
+|---|---|---|
+| Appels en erreur après la panne | ~1 sur 2 (503) pendant ~3 min 40 s | **aucun** (40 appels sur 40 réussis) |
+| Retrait de l'instance morte dans Eureka | ~3 min 30 s | **~30 s** |
+
+> Seuls les `GET` sont rejoués automatiquement. Les `POST`, `PUT` et `DELETE` passent par la passerelle, mais sans nouvel essai, pour ne pas risquer de créer ou supprimer deux fois la même chose.
 
 ---
 
@@ -175,12 +270,14 @@ Les erreurs sont interceptées par un `@RestControllerAdvice` (`GlobalExceptionH
 | **404** | département ou enseignant introuvable, ou URL inexistante |
 | **405** | méthode HTTP non supportée (ex. `DELETE /api/teachers`) |
 | **409** | code de département déjà utilisé, ou enseignant avec le même prénom et nom déjà existant |
-| **503** | `GET /api/teachers/{id}/departement` alors que le `departement-service` ne répond pas |
+| **503** | aucune instance du service appelé ne répond (via la passerelle, ou `GET /api/teachers/{id}/departement`) |
 | **500** | erreur imprévue |
 
 ---
 
 ## Consoles H2
+
+La passerelle ne gère pas la console H2 : l'ouvrir directement sur le port de l'instance voulue (chaque instance a sa propre base).
 
 | Service | URL | JDBC URL | User | Mot de passe |
 |---|---|---|---|---|
@@ -195,16 +292,50 @@ Les erreurs sont interceptées par un `@RestControllerAdvice` (`GlobalExceptionH
 
 Chaque service a son `src/main/resources/application.yaml` :
 
-- **Config Server** : `optional:configserver:http://localhost:8888`. Le service démarre même si le Config Server n'est pas lancé.
+- **Config Server** : `optional:configserver:http://localhost:8888`. Le service démarre même si le Config Server n'est pas lancé (un avertissement s'affiche au démarrage, c'est normal).
 - **Eureka** : chaque service s'enregistre sur `http://localhost:8761/eureka`. Le `teacher-service` trouve le `departement-service` par son nom : `@FeignClient(name = "departement-service")`, sans URL en dur.
 - **eurekaserver** : `register-with-eureka: false` et `fetch-registry: false` (c'est le serveur lui-même). `enable-self-preservation: false` en dev, pour que les services arrêtés disparaissent vite du tableau de bord.
+- **getewayserver** : routes sous `spring.cloud.gateway.server.webflux.routes` (préfixe utilisé depuis Spring Cloud 2025) :
+
+```yaml
+routes:
+  - id: departement-service
+    uri: lb://departement-service      # lb:// = résolution via Eureka + répartition de charge
+    predicates:
+      - Path=/api/departements/**
+  - id: teacher-service
+    uri: lb://teacher-service
+    predicates:
+      - Path=/api/teachers/**
+```
+
+### Fichiers d'exemple
+
+Chaque module contient un **`application-example.yaml`** à sa racine. Ces fichiers ne sont **pas chargés** par Spring Boot : ils servent de référence, avec la configuration expliquée ligne par ligne et des variantes sous forme de profils.
+
+| Fichier | Profils d'exemple |
+|---|---|
+| `eurekaserver/application-example.yaml` | `prod`, cluster `peer1` / `peer2` |
+| `departement-service/application-example.yaml` | `instance2` (port 8089), `mysql`, `prod` |
+| `teacher-service/application-example.yaml` | `instance2` (port 8090), `debug-feign`, `prod`, délais Feign |
+| `getewayserver/application-example.yaml` | `exemples-routes` (RewritePath, StripPrefix, en-têtes, circuit breaker), `cors`, `routes-only` |
+
+Pour essayer un fichier d'exemple tel quel :
+
+```bash
+java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
+  --spring.config.location=file:./application-example.yaml \
+  --spring.profiles.active=exemples-routes,cors
+```
 
 ---
 
 ## Prochaines étapes
 
 - [x] Eureka Server (découverte des services)
+- [x] API Gateway (point d'entrée unique)
+- [x] Tolérance aux pannes (retry + délais Eureka réduits)
 - [ ] Config Server (configuration centralisée)
-- [ ] API Gateway (point d'entrée unique)
+- [ ] Circuit breaker (Resilience4j) avec réponse de repli
 - [ ] Validation des DTO (`@NotBlank`, `@Valid`…)
 - [ ] Tests unitaires et d'intégration
