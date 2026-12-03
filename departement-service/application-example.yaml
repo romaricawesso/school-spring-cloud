@@ -1,0 +1,139 @@
+# =============================================================================
+#  EXEMPLE DE CONFIGURATION — departement-service
+# -----------------------------------------------------------------------------
+#  Ce fichier n'est PAS chargé par Spring Boot (il est hors de src/main/resources).
+#  Il sert de référence : copier les blocs utiles dans
+#  src/main/resources/application.yaml.
+#
+#  Variantes proposées sous forme de profils (séparés par ---) :
+#    - (aucun profil) : développement, base H2 en mémoire
+#    - instance2      : 2e instance sur le port 8089 (test de répartition / panne)
+#    - mysql          : base MySQL persistante à la place de H2
+#    - prod           : délais Eureka par défaut, logs réduits
+#  Activer un profil : java -jar departement-service.jar --spring.profiles.active=instance2
+#  Ou sans profil :    java -jar departement-service.jar --server.port=8089
+# =============================================================================
+
+server:
+  port: 8082                  # 8081 est pris sur cette machine (agent McAfee)
+
+spring:
+  application:
+    name: departement-service # nom enregistré dans Eureka, utilisé par Feign et le gateway (lb://departement-service)
+
+  # Config Server optionnel : le service démarre même si le config-server (8888) n'est pas lancé
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  # --- Base de données H2 en mémoire (perdue à chaque redémarrage) ----------
+  datasource:
+    url: jdbc:h2:mem:departement-db
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console       # http://localhost:8082/h2-console (JDBC URL : jdbc:h2:mem:departement-db)
+
+  jpa:
+    hibernate:
+      ddl-auto: update        # crée / met à jour les tables à partir des entités
+    show-sql: true            # affiche les requêtes SQL dans la console
+    open-in-view: false       # bonne pratique : pas de session JPA ouverte pendant le rendu HTTP
+
+# --- Eureka : enregistrement et découverte ----------------------------------
+eureka:
+  client:
+    enabled: true
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+      # Cluster Eureka (voir eurekaserver/application-example.yaml, profils peer1/peer2) :
+      # defaultZone: http://localhost:8761/eureka,http://localhost:8762/eureka
+    register-with-eureka: true
+    fetch-registry: true
+    registry-fetch-interval-seconds: 5        # relit le registre toutes les 5 s (défaut 30 s)
+
+  instance:
+    prefer-ip-address: true                   # s'annonce avec son IP plutôt qu'avec le nom de machine
+    lease-renewal-interval-in-seconds: 5      # heartbeat toutes les 5 s (défaut 30 s)
+    lease-expiration-duration-in-seconds: 15  # déclaré mort après 15 s sans heartbeat (défaut 90 s)
+    # Identifiant lisible sur le tableau de bord Eureka (une ligne par instance) :
+    # instance-id: ${spring.application.name}:${server.port}
+
+# --- Actuator ----------------------------------------------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info  # http://localhost:8082/actuator/health
+
+---
+# =============================================================================
+#  PROFIL instance2 : deuxième instance pour tester la répartition de charge
+#  et la tolérance aux pannes (même service, autre port, base H2 séparée)
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: instance2
+
+server:
+  port: 8089
+
+---
+# =============================================================================
+#  PROFIL mysql : base persistante
+#  Dépendance à ajouter dans pom.xml :
+#    <dependency>
+#      <groupId>com.mysql</groupId>
+#      <artifactId>mysql-connector-j</artifactId>
+#      <scope>runtime</scope>
+#    </dependency>
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: mysql
+
+  datasource:
+    url: jdbc:mysql://localhost:3306/departement_db?createDatabaseIfNotExist=true
+    username: root
+    password: ${DB_PASSWORD:}   # lu depuis la variable d'environnement DB_PASSWORD
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  h2:
+    console:
+      enabled: false
+
+  jpa:
+    show-sql: false
+
+---
+# =============================================================================
+#  PROFIL prod : délais Eureka par défaut, logs réduits
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: prod
+
+  h2:
+    console:
+      enabled: false          # jamais de console H2 exposée en production
+
+  jpa:
+    show-sql: false
+
+eureka:
+  client:
+    registry-fetch-interval-seconds: 30
+  instance:
+    lease-renewal-interval-in-seconds: 30
+    lease-expiration-duration-in-seconds: 90
+
+logging:
+  level:
+    root: INFO
+    org.hibernate.SQL: WARN

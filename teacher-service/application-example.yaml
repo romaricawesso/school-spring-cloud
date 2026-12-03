@@ -1,0 +1,157 @@
+# =============================================================================
+#  EXEMPLE DE CONFIGURATION — teacher-service
+# -----------------------------------------------------------------------------
+#  Ce fichier n'est PAS chargé par Spring Boot (il est hors de src/main/resources).
+#  Il sert de référence : copier les blocs utiles dans
+#  src/main/resources/application.yaml.
+#
+#  teacher-service appelle departement-service via OpenFeign
+#  (@FeignClient(name = "departement-service")), en passant par Eureka.
+#
+#  Variantes proposées sous forme de profils (séparés par ---) :
+#    - (aucun profil) : développement, base H2 en mémoire
+#    - instance2      : 2e instance sur le port 8090
+#    - debug-feign    : logs détaillés de chaque appel Feign
+#    - prod           : délais Eureka par défaut, logs réduits
+#  Activer un profil : java -jar teacher-service.jar --spring.profiles.active=debug-feign
+# =============================================================================
+
+server:
+  port: 8083                  # departement-service est sur 8082
+
+spring:
+  application:
+    name: teacher-service     # nom enregistré dans Eureka (route gateway : lb://teacher-service)
+
+  # Config Server optionnel : le service démarre même si le config-server (8888) n'est pas lancé
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  # --- Base de données H2 en mémoire ------------------------------------------
+  datasource:
+    url: jdbc:h2:mem:teacher-db
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console       # http://localhost:8083/h2-console (JDBC URL : jdbc:h2:mem:teacher-db)
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    open-in-view: false
+
+  cloud:
+    # --- Load balancer (choix de l'instance de departement-service) -------------
+    loadbalancer:
+      cache:
+        ttl: 5s               # liste des instances gardée en cache 5 s (défaut 35 s)
+
+      # Tolérance aux pannes : si l'instance choisie ne répond pas (connexion refusée,
+      # timeout) ou renvoie un code listé ci-dessous, on réessaie sur une AUTRE instance.
+      # Nécessite la dépendance org.springframework.retry:spring-retry.
+      retry:
+        enabled: true
+        max-retries-on-same-service-instance: 0   # ne pas insister sur l'instance en panne
+        max-retries-on-next-service-instance: 2   # jusqu'à 2 autres instances essayées
+        retryable-status-codes: 502,503,504
+        # retry-on-all-operations: false          # par défaut seuls les GET sont rejoués
+
+    # --- OpenFeign : délais des appels vers departement-service -----------------
+    openfeign:
+      client:
+        config:
+          default:                 # s'applique à tous les clients Feign
+            connect-timeout: 2000  # ms pour établir la connexion
+            read-timeout: 5000     # ms pour recevoir la réponse
+          # Réglages propres à un client (clé = name du @FeignClient) :
+          # departement-service:
+          #   read-timeout: 3000
+
+# --- Eureka ------------------------------------------------------------------
+eureka:
+  client:
+    enabled: true
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+    register-with-eureka: true
+    fetch-registry: true                      # indispensable : Feign lit le registre pour trouver departement-service
+    registry-fetch-interval-seconds: 5        # relit le registre toutes les 5 s (défaut 30 s)
+
+  instance:
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5      # heartbeat toutes les 5 s (défaut 30 s)
+    lease-expiration-duration-in-seconds: 15  # déclaré mort après 15 s sans heartbeat (défaut 90 s)
+
+# --- Actuator ----------------------------------------------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+---
+# =============================================================================
+#  PROFIL instance2 : deuxième instance de teacher-service
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: instance2
+
+server:
+  port: 8090
+
+---
+# =============================================================================
+#  PROFIL debug-feign : trace chaque requête / réponse Feign dans la console
+#  (le niveau DEBUG du package est requis pour que Feign écrive ses logs)
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: debug-feign
+
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            logger-level: full   # none | basic | headers | full
+
+logging:
+  level:
+    org.romaric.teacherservice.client: DEBUG
+    org.springframework.cloud.loadbalancer: DEBUG   # montre quelle instance est choisie
+
+---
+# =============================================================================
+#  PROFIL prod : délais Eureka par défaut, logs réduits
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: prod
+
+  h2:
+    console:
+      enabled: false
+
+  jpa:
+    show-sql: false
+
+  cloud:
+    loadbalancer:
+      cache:
+        ttl: 35s
+
+eureka:
+  client:
+    registry-fetch-interval-seconds: 30
+  instance:
+    lease-renewal-interval-in-seconds: 30
+    lease-expiration-duration-in-seconds: 90

@@ -1,0 +1,200 @@
+# =============================================================================
+#  EXEMPLE DE CONFIGURATION — getewayserver (passerelle API, Spring Cloud Gateway)
+# -----------------------------------------------------------------------------
+#  Ce fichier n'est PAS chargé par Spring Boot (il est hors de src/main/resources).
+#  Il sert de référence : copier les blocs utiles dans
+#  src/main/resources/application.yaml.
+#
+#  Le gateway est le point d'entrée unique : les clients appellent
+#  http://localhost:8080/api/... et le gateway transmet à la bonne instance.
+#
+#  Variantes proposées sous forme de profils (séparés par ---) :
+#    - (aucun profil) : routes explicites + routes automatiques + retry
+#    - exemples-routes: autres prédicats et filtres (préfixe, réécriture, en-têtes...)
+#    - cors           : autoriser un front-end (Angular, React...) à appeler l'API
+#    - routes-only    : uniquement les routes explicites (pas de routes automatiques)
+#  Activer un profil : java -jar getewayserver.jar --spring.profiles.active=cors
+#
+#  Rappel : depuis Spring Cloud 2025, les propriétés du gateway sont sous
+#  spring.cloud.gateway.server.webflux.* (et non plus spring.cloud.gateway.*).
+# =============================================================================
+
+server:
+  port: 8080
+
+spring:
+  application:
+    name: getewayserver
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  cloud:
+    loadbalancer:
+      cache:
+        ttl: 5s
+
+    gateway:
+      server:
+        webflux:
+          # --- Routes explicites ------------------------------------------------
+          # uri lb://<service> : instance trouvée dans Eureka, charge répartie
+          routes:
+            - id: departement-service
+              uri: lb://departement-service
+              predicates:
+                - Path=/api/departements/**
+
+            - id: teacher-service
+              uri: lb://teacher-service
+              predicates:
+                - Path=/api/teachers/**
+
+          # --- Filtres appliqués à toutes les routes ----------------------------
+          default-filters:
+            # Rejoue un GET qui échoue ; le load balancer choisit alors une autre instance
+            - name: Retry
+              args:
+                retries: 2
+                methods: GET
+                statuses: BAD_GATEWAY, SERVICE_UNAVAILABLE, GATEWAY_TIMEOUT
+                exceptions: java.io.IOException, java.net.ConnectException, java.util.concurrent.TimeoutException
+                backoff:
+                  firstBackoff: 50ms
+                  maxBackoff: 500ms
+                  factor: 2
+
+          # --- Routes automatiques ----------------------------------------------
+          # Chaque service d'Eureka devient joignable par son nom :
+          # http://localhost:8080/departement-service/api/departements
+          discovery:
+            locator:
+              enabled: true
+              lower-case-service-id: true
+
+          # --- Délais globaux vers les services ---------------------------------
+          # httpclient:
+          #   connect-timeout: 2000   # ms
+          #   response-timeout: 5s
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+    registry-fetch-interval-seconds: 5
+  instance:
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 15
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway   # http://localhost:8080/actuator/gateway/routes
+  endpoint:
+    gateway:
+      access: read-only
+
+---
+# =============================================================================
+#  PROFIL exemples-routes : catalogue de prédicats et de filtres courants
+#  (les routes ci-dessous REMPLACENT la liste du document principal)
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: exemples-routes
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            # 1) Préfixe de version : /v1/departements/** -> /api/departements/**
+            - id: departements-v1
+              uri: lb://departement-service
+              predicates:
+                - Path=/v1/departements/**
+              filters:
+                - RewritePath=/v1/departements/?(?<segment>.*), /api/departements/${segment}
+
+            # 2) Retirer un préfixe : /teachers-api/api/teachers/1 -> /api/teachers/1
+            - id: teachers-strip
+              uri: lb://teacher-service
+              predicates:
+                - Path=/teachers-api/**
+              filters:
+                - StripPrefix=1
+
+            # 3) Ajouter des en-têtes à la requête et à la réponse
+            - id: departements-headers
+              uri: lb://departement-service
+              predicates:
+                - Path=/api/departements/**
+              filters:
+                - AddRequestHeader=X-Source, gateway
+                - AddResponseHeader=X-Served-By, getewayserver
+
+            # 4) Prédicats combinés : seulement les GET avec un en-tête précis
+            - id: teachers-lecture
+              uri: lb://teacher-service
+              predicates:
+                - Path=/api/teachers/**
+                - Method=GET
+                - Header=X-Client, web
+
+            # 5) Disjoncteur (circuit breaker) avec réponse de repli
+            #    Dépendance requise : spring-cloud-starter-circuitbreaker-reactor-resilience4j
+            #    et une route /fallback/departements à créer dans le gateway.
+            # - id: departements-cb
+            #   uri: lb://departement-service
+            #   predicates:
+            #     - Path=/api/departements/**
+            #   filters:
+            #     - name: CircuitBreaker
+            #       args:
+            #         name: departementCB
+            #         fallbackUri: forward:/fallback/departements
+
+---
+# =============================================================================
+#  PROFIL cors : autoriser un front-end local à appeler l'API via le gateway
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: cors
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          globalcors:
+            cors-configurations:
+              '[/**]':
+                allowed-origins:
+                  - http://localhost:4200   # Angular
+                  - http://localhost:3000   # React / Next.js
+                allowed-methods: GET, POST, PUT, DELETE, OPTIONS
+                allowed-headers: '*'
+                allow-credentials: true
+                max-age: 3600
+
+---
+# =============================================================================
+#  PROFIL routes-only : seules les routes explicites sont exposées
+#  (les services inscrits dans Eureka, comme ebank-bot, ne sont plus accessibles)
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: routes-only
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false

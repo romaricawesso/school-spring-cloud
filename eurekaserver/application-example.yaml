@@ -1,0 +1,113 @@
+# =============================================================================
+#  EXEMPLE DE CONFIGURATION — eurekaserver (annuaire des services)
+# -----------------------------------------------------------------------------
+#  Ce fichier n'est PAS chargé par Spring Boot (il est hors de src/main/resources).
+#  Il sert de référence : copier les blocs utiles dans
+#  src/main/resources/application.yaml.
+#
+#  Plusieurs variantes sont proposées sous forme de profils (séparés par ---) :
+#    - (aucun profil) : serveur seul, réglages de développement
+#    - prod           : réglages par défaut d'Eureka, plus robustes
+#    - peer1 / peer2  : deux serveurs Eureka qui se répliquent (haute dispo)
+#  Activer un profil : java -jar eurekaserver.jar --spring.profiles.active=peer1
+# =============================================================================
+
+server:
+  port: 8761                  # port standard d'Eureka (tableau de bord : http://localhost:8761)
+
+spring:
+  application:
+    name: eurekaserver
+
+eureka:
+  instance:
+    hostname: localhost       # nom sous lequel le serveur est joignable
+
+  client:
+    # Le serveur ne s'enregistre pas auprès de lui-même et ne lit pas de registre :
+    # c'est le comportement voulu pour un serveur Eureka seul.
+    register-with-eureka: false
+    fetch-registry: false
+
+  server:
+    # Self-preservation : si beaucoup de heartbeats manquent d'un coup, Eureka
+    # suppose une panne réseau et garde les instances. Utile en prod, gênant en dev
+    # (les services arrêtés restent affichés). Désactivé ici pour le développement.
+    enable-self-preservation: false
+
+    # Fréquence du nettoyage des instances expirées (défaut : 60000 ms)
+    eviction-interval-timer-in-ms: 5000
+
+    # Fréquence de rafraîchissement du cache de réponses du registre (défaut : 30000 ms)
+    response-cache-update-interval-ms: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info  # http://localhost:8761/actuator/health
+
+---
+# =============================================================================
+#  PROFIL prod : on revient aux valeurs par défaut d'Eureka
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: prod
+
+eureka:
+  server:
+    enable-self-preservation: true          # protège le registre lors d'une coupure réseau
+    eviction-interval-timer-in-ms: 60000
+    response-cache-update-interval-ms: 30000
+
+logging:
+  level:
+    com.netflix.eureka: WARN                 # moins de logs en production
+    com.netflix.discovery: WARN
+
+---
+# =============================================================================
+#  PROFIL peer1 : premier nœud d'un cluster Eureka à deux serveurs
+#  (lancer aussi le profil peer2 ; chaque serveur réplique le registre de l'autre)
+#  Les services clients listent alors les deux URL :
+#    eureka.client.service-url.defaultZone: http://localhost:8761/eureka,http://localhost:8762/eureka
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: peer1
+
+server:
+  port: 8761
+
+eureka:
+  instance:
+    hostname: peer1           # nécessite "127.0.0.1 peer1 peer2" dans le fichier hosts
+  client:
+    register-with-eureka: true  # en cluster, chaque nœud s'enregistre chez l'autre
+    fetch-registry: true
+    service-url:
+      defaultZone: http://peer2:8762/eureka
+
+---
+# =============================================================================
+#  PROFIL peer2 : second nœud du cluster
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: peer2
+
+server:
+  port: 8762
+
+eureka:
+  instance:
+    hostname: peer2
+  client:
+    register-with-eureka: true
+    fetch-registry: true
+    service-url:
+      defaultZone: http://peer1:8761/eureka
