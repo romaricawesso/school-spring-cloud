@@ -5,9 +5,21 @@ spring:
   application:
     name: departement-service
 
-  # Config Server optionnel : le service démarre même si le config-server n'est pas lancé
   config:
-    import: optional:configserver:http://localhost:8888
+    import:
+      # Config Server optionnel : le service démarre même si le config-server n'est pas lancé
+      - optional:configserver:http://localhost:8888
+      # Fichiers par environnement : chacun ne s'applique que si son profil est actif
+      # (spring.config.activate.on-profile). Noms avec "_" et non "-" : les noms
+      # application-<profil>.yaml sont réservés au chargement automatique de Spring Boot.
+      - application_qa.yaml
+      - application_prod.yaml
+
+  # Profil actif (décommenter pour en choisir un par défaut) ;
+  # ou au lancement : --spring.profiles.active=qa
+  # profiles:
+  #   active: qa
+
 
   datasource:
     url: jdbc:h2:mem:departement-db
@@ -44,3 +56,10 @@ management:
     web:
       exposure:
         include: health,info
+
+build:
+  version : 1.0
+
+author:
+  name: "romaric musk"
+  email: "awessoromaric@gmail.com"

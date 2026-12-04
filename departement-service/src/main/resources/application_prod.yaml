@@ -1,0 +1,10 @@
+spring:
+  config:
+    activate:
+      on-profile:
+        - "prod"
+
+
+author:
+  name: "romaric musk[PROD]"
+  email: "awessoromaric@gmail.com[PROD]"
