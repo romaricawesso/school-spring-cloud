@@ -5,8 +5,10 @@ spring:
   application:
     name: teacher-service
 
-  # Config Server optionnel : le service démarre même si le config-server n'est pas lancé
   config:
+    # Config Server (configserver, port 8888) : fournit author / build et les
+    # valeurs des profils qa et prod (configserver/src/main/resources/config/).
+    # "optional:" -> le service démarre même si le Config Server est arrêté.
     import: optional:configserver:http://localhost:8888
 
   cloud:
@@ -58,3 +60,12 @@ management:
     web:
       exposure:
         include: health,info
+
+# Valeurs de secours, utilisées seulement si le Config Server ne répond pas
+# (les valeurs du Config Server sont prioritaires)
+build:
+  version: 1.0
+
+author:
+  name: "romaric musk"
+  email: "awessoromaric@gmail.com"

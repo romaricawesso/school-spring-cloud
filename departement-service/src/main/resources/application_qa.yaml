@@ -1,9 +1,0 @@
-spring:
-  config:
-    activate:
-      on-profile:
-        - "qa"
-
-author:
-  name: "romaric musk [QA]"
-  email: "awessoromaric@gmail.com[QA]"

@@ -1,0 +1,10 @@
+# Configuration centralisée de departement-service (tous profils)
+# Servie par le Config Server : http://localhost:8888/departement-service/default
+# Ces valeurs sont prioritaires sur le application.yaml local du service.
+
+build:
+  version: 1.0
+
+author:
+  name: "romaric musk"
+  email: "awessoromaric@gmail.com"

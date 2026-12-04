@@ -1,0 +1,26 @@
+server:
+  port: 8888   # port attendu par les services (optional:configserver:http://localhost:8888)
+
+spring:
+  application:
+    name: configserver
+
+  # Mode "native" : la configuration est lue dans des fichiers locaux,
+  # sans dépôt Git (pratique en développement)
+  profiles:
+    active: native
+
+  cloud:
+    config:
+      server:
+        native:
+          # Dossier src/main/resources/config/ :
+          #   <service>.yaml          -> valeurs communes du service
+          #   <service>-<profil>.yaml -> valeurs propres à un profil (qa, prod...)
+          search-locations: classpath:/config
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

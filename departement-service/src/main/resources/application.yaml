@@ -6,14 +6,10 @@ spring:
     name: departement-service
 
   config:
-    import:
-      # Config Server optionnel : le service démarre même si le config-server n'est pas lancé
-      - optional:configserver:http://localhost:8888
-      # Fichiers par environnement : chacun ne s'applique que si son profil est actif
-      # (spring.config.activate.on-profile). Noms avec "_" et non "-" : les noms
-      # application-<profil>.yaml sont réservés au chargement automatique de Spring Boot.
-      - application_qa.yaml
-      - application_prod.yaml
+    # Config Server (configserver, port 8888) : fournit author / build et les
+    # valeurs des profils qa et prod (configserver/src/main/resources/config/).
+    # "optional:" -> le service démarre même si le Config Server est arrêté.
+    import: optional:configserver:http://localhost:8888
 
   # Profil actif (décommenter pour en choisir un par défaut) ;
   # ou au lancement : --spring.profiles.active=qa
@@ -57,6 +53,8 @@ management:
       exposure:
         include: health,info
 
+# Valeurs de secours, utilisées seulement si le Config Server ne répond pas
+# (les valeurs du Config Server sont prioritaires)
 build:
   version : 1.0
 

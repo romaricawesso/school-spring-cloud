@@ -5,6 +5,7 @@ Application de gestion scolaire en **microservices** avec **Spring Boot 4** et *
 Le projet contient :
 
 - **getewayserver** : la passerelle API (Spring Cloud Gateway). C'est le **point d'entrée unique** : les clients n'appellent que `http://localhost:8080`, et la passerelle transmet chaque requête au bon service
+- **configserver** : le serveur de configuration centralisée (Spring Cloud Config). Il fournit à chaque service ses propriétés, par profil (`qa`, `prod`…)
 - **eurekaserver** : l'annuaire des services (Eureka). Chaque service s'y enregistre, et les autres le retrouvent par son nom
 - **departement-service** gère les départements (Informatique, Mathématiques…)
 - **teacher-service** gère les enseignants et récupère les informations de leur département auprès du `departement-service` via **OpenFeign**
@@ -66,7 +67,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 |---|---|
 | Java 21 | langage |
 | Spring Boot 4.2 | base des microservices |
-| Spring Cloud 2026.0 | Gateway, Eureka (serveur + clients), OpenFeign, LoadBalancer, Config client |
+| Spring Cloud 2026.0 | Gateway, Config Server + clients, Eureka (serveur + clients), OpenFeign, LoadBalancer |
 | Spring Retry | nouvel essai sur une autre instance en cas de panne (teacher-service) |
 | Spring Data JPA | accès aux données |
 | H2 | base de données en mémoire |
@@ -83,7 +84,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | eurekaserver | 8761 |
 | departement-service | 8082 (2ᵉ instance : 8089) |
 | teacher-service | 8083 |
-| Config Server *(optionnel, pas encore créé)* | 8888 |
+| configserver | 8888 |
 
 ---
 
@@ -94,7 +95,11 @@ client/          → client OpenFeign (teacher-service uniquement)
 Lancer les services **dans cet ordre** :
 
 ```bash
-# Terminal 1 : l'annuaire en premier
+# Terminal 0 : la configuration en premier
+cd configserver
+./mvnw spring-boot:run
+
+# Terminal 1 : l'annuaire
 cd eurekaserver
 ./mvnw spring-boot:run
 
@@ -113,7 +118,7 @@ cd getewayserver
 
 Sous Windows (cmd / PowerShell), utiliser `mvnw.cmd` à la place de `./mvnw`.
 
-On peut aussi lancer `EurekaserverApplication`, `DepartementServiceApplication`, `TeacherServiceApplication` puis `GetewayserverApplication` directement depuis IntelliJ. Si IntelliJ affiche *« module not specified »* ou *« Java file is located outside of the module source root »*, faire un clic droit sur le `pom.xml` du service → **Add as Maven Project**.
+On peut aussi lancer `ConfigserverApplication`, `EurekaserverApplication`, `DepartementServiceApplication`, `TeacherServiceApplication` puis `GetewayserverApplication` directement depuis IntelliJ. Si IntelliJ affiche *« module not specified »* ou *« Java file is located outside of the module source root »*, faire un clic droit sur le `pom.xml` du service → **Add as Maven Project**.
 
 Le tableau de bord Eureka est sur **http://localhost:8761** : `DEPARTEMENT-SERVICE`, `TEACHER-SERVICE` et `GETEWAYSERVER` doivent y apparaître.
 
@@ -157,6 +162,8 @@ Tous les appels passent par **`http://localhost:8080`**. La passerelle choisit l
 | `GET` | http://localhost:8080/api/departements | lister les départements | 200 |
 | `GET` | http://localhost:8080/api/departements/{id} | trouver par id (ex. `/1`) | 200 |
 | `GET` | http://localhost:8080/api/departements/code/{depCode} | trouver par code (ex. `/code/INFO`) | 200 |
+| `GET` | http://localhost:8080/api/departements/version | version (`build.version`, Config Server) | 200 |
+| `GET` | http://localhost:8080/api/departements/author | auteur (`author.*`, Config Server, selon le profil) | 200 |
 | `PUT` | http://localhost:8080/api/departements/{id} | modifier | 200 |
 | `DELETE` | http://localhost:8080/api/departements/{id} | supprimer | 204 |
 
@@ -175,6 +182,8 @@ Exemple de body pour `POST` / `PUT` :
 | `GET` | http://localhost:8080/api/teachers/{id} | trouver par id | 200 |
 | `GET` | http://localhost:8080/api/teachers/lastname/{lastName} | chercher par nom, insensible à la casse (ex. `/lastname/Dupont`) | 200 |
 | `GET` | http://localhost:8080/api/teachers/{id}/departement | enseignant + département complet (appel OpenFeign) | 200 |
+| `GET` | http://localhost:8080/api/teachers/version | version (`build.version`, Config Server) | 200 |
+| `GET` | http://localhost:8080/api/teachers/author | auteur (`author.*`, Config Server, selon le profil) | 200 |
 | `PUT` | http://localhost:8080/api/teachers/{id} | modifier | 200 |
 | `DELETE` | http://localhost:8080/api/teachers/{id} | supprimer | 204 |
 
@@ -220,6 +229,7 @@ Grâce au *discovery locator*, chaque service enregistré dans Eureka est aussi 
 | http://localhost:8082/actuator/health | état du departement-service |
 | http://localhost:8083/actuator/health | état du teacher-service |
 | http://localhost:8761/actuator/health | état du serveur Eureka |
+| http://localhost:8888/departement-service/qa | configuration servie par le Config Server (service + profil) |
 
 ---
 
@@ -292,7 +302,7 @@ La passerelle ne gère pas la console H2 : l'ouvrir directement sur le port de l
 
 Chaque service a son `src/main/resources/application.yaml` :
 
-- **Config Server** : `optional:configserver:http://localhost:8888`. Le service démarre même si le Config Server n'est pas lancé (un avertissement s'affiche au démarrage, c'est normal).
+- **Config Server** : `optional:configserver:http://localhost:8888`. Le service démarre même si le Config Server n'est pas lancé : il utilise alors les valeurs de secours de son `application.yaml`.
 - **Eureka** : chaque service s'enregistre sur `http://localhost:8761/eureka`. Le `teacher-service` trouve le `departement-service` par son nom : `@FeignClient(name = "departement-service")`, sans URL en dur.
 - **eurekaserver** : `register-with-eureka: false` et `fetch-registry: false` (c'est le serveur lui-même). `enable-self-preservation: false` en dev, pour que les services arrêtés disparaissent vite du tableau de bord.
 - **getewayserver** : routes sous `spring.cloud.gateway.server.webflux.routes` (préfixe utilisé depuis Spring Cloud 2025) :
@@ -308,6 +318,36 @@ routes:
     predicates:
       - Path=/api/teachers/**
 ```
+
+### Config Server
+
+Le `configserver` est en mode **native** : il lit ses fichiers dans `configserver/src/main/resources/config/`, sans dépôt Git.
+
+```
+config/
+├── departement-service.yaml        ← valeurs communes (build, author)
+├── departement-service-qa.yaml     ← profil qa
+├── departement-service-prod.yaml   ← profil prod
+├── teacher-service.yaml
+├── teacher-service-qa.yaml
+└── teacher-service-prod.yaml
+```
+
+Nom des fichiers : `<spring.application.name>-<profil>.yaml`. Les valeurs du Config Server sont **prioritaires** sur le `application.yaml` local du service.
+
+Choisir le profil d'un service :
+
+- IntelliJ : *Edit Configuration* → **Active profiles** → `qa` ou `prod`
+- ligne de commande : `java -jar target/departement-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=qa`
+
+Voir ce que reçoit un service : http://localhost:8888/departement-service/default, http://localhost:8888/departement-service/qa, http://localhost:8888/teacher-service/prod…
+
+| Profil actif | `GET /api/departements/author` |
+|---|---|
+| aucun | `romaric musk` |
+| `qa` | `romaric musk [QA]` |
+| `prod` | `romaric musk[PROD]` |
+| Config Server arrêté | `romaric musk` (valeurs de secours locales) |
 
 ### Fichiers d'exemple
 
@@ -335,7 +375,7 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 - [x] Eureka Server (découverte des services)
 - [x] API Gateway (point d'entrée unique)
 - [x] Tolérance aux pannes (retry + délais Eureka réduits)
-- [ ] Config Server (configuration centralisée)
+- [x] Config Server (configuration centralisée, profils qa / prod)
 - [ ] Circuit breaker (Resilience4j) avec réponse de repli
 - [ ] Validation des DTO (`@NotBlank`, `@Valid`…)
 - [ ] Tests unitaires et d'intégration
