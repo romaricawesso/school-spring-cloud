@@ -35,13 +35,19 @@ Chaque service métier a sa propre base de données.
    │  H2 : teacher-db         │  departements │  H2 : departement-db     │
    └────────────┬─────────────┘  /code/{code} └────────────┬─────────────┘
                 │                                          │
-                │      s'enregistrent + lisent le registre │
-                ▼                                          ▼
-                         ┌──────────────────────────────┐
-                         │         eurekaserver         │◄── la passerelle
-                         │           port 8761          │    s'y enregistre
-                         │    (annuaire des services)   │    aussi
-                         └──────────────────────────────┘
+                └────────────────────┬─────────────────────┘
+                                     │  1. lisent leur configuration au démarrage
+                                     │  2. s'enregistrent + lisent le registre
+                  ┌──────────────────┴──────────────────┐
+                  ▼                                     ▼
+  ┌──────────────────────────────┐       ┌──────────────────────────────┐
+  │         configserver         │       │         eurekaserver         │
+  │          port 8888           │       │          port 8761           │
+  │  configuration centralisée   │       │    annuaire des services     │
+  │      profils qa / prod       │       │     instances + adresses     │
+  └──────────────────────────────┘       └──────────────────────────────┘
+
+  La passerelle (getewayserver) lit aussi sa configuration et s'enregistre dans Eureka.
 ```
 
 Aucun service ne connaît l'adresse d'un autre : la passerelle (`lb://departement-service`) et OpenFeign (`@FeignClient(name = "departement-service")`) demandent à Eureka la liste des instances à partir du **nom** du service, puis répartissent les appels entre elles.
