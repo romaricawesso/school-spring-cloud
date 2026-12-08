@@ -75,6 +75,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | Spring Boot 4.2 | base des microservices |
 | Spring Cloud 2026.0 | Gateway, Config Server + clients, Eureka (serveur + clients), OpenFeign, LoadBalancer |
 | Spring Retry | nouvel essai sur une autre instance en cas de panne (teacher-service) |
+| Resilience4j | circuit breaker sur les appels teacher-service → departement-service |
 | Spring Data JPA | accès aux données |
 | H2 | base de données en mémoire |
 | Lombok | réduction du code (getters, builders…) |
@@ -260,6 +261,7 @@ Endpoints utiles (à ajouter après `/actuator` sur le port du service, ex. http
 | `/threaddump` | état des threads |
 | `/refresh` | **`POST`** : recharge la configuration depuis le Config Server (clients du Config Server) |
 | `/gateway/routes` | routes de la passerelle (getewayserver uniquement) |
+| `/circuitbreakers` | état du circuit breaker (teacher-service uniquement) |
 
 **Recharger la configuration sans redémarrer** : après un `push` dans `config-repo` :
 
@@ -299,6 +301,62 @@ Quand une instance de `departement-service` tombe, les appels continuent de réu
 
 > Seuls les `GET` sont rejoués automatiquement. Les `POST`, `PUT` et `DELETE` passent par la passerelle, mais sans nouvel essai, pour ne pas risquer de créer ou supprimer deux fois la même chose.
 
+### Circuit breaker (Resilience4j)
+
+Le retry gère **une instance** en panne. Quand **tout** le `departement-service` est en panne, le **circuit breaker** de `teacher-service` prend le relais.
+
+Comme un disjoncteur électrique : après trop d'échecs, il **ouvre le circuit**. Pendant un moment, `teacher-service` n'appelle plus du tout `departement-service` et renvoie **tout de suite** une réponse de repli, au lieu de faire attendre chaque requête. Ça protège `teacher-service` (pas de requêtes bloquées) et laisse `departement-service` redémarrer tranquillement.
+
+```
+   FERMÉ ──(≥ 50 % d'échecs sur les 10 derniers appels)──► OUVERT
+     ▲                                                       │ après 10 s
+     └──(3 appels de test réussis)── MI-OUVERT ◄─────────────┘
+```
+
+**Réponses de repli** (`client/DepartementServiceCaller.java`) :
+
+| Endpoint | Pendant la panne / circuit ouvert |
+|---|---|
+| `GET /api/teachers/{id}/departement` | **503** `"Le departement-service est indisponible (circuit ouvert), réessayez plus tard"` |
+| `GET /api/teachers`, `/api/teachers/{id}`… | **200**, enseignants renvoyés avec `depName: null` |
+
+Un département **inexistant** (404) n'est pas une panne : il ne compte pas comme un échec (`ignore-exceptions`).
+
+**Réglages** (`teacher-service/src/main/resources/application.yaml`) :
+
+```yaml
+resilience4j:
+  circuitbreaker:
+    instances:
+      departementService:
+        sliding-window-size: 10                   # on juge sur les 10 derniers appels
+        minimum-number-of-calls: 5                # pas de décision avant 5 appels
+        failure-rate-threshold: 50                # >= 50 % d'échecs -> OUVERT
+        wait-duration-in-open-state: 10s          # puis MI-OUVERT
+        permitted-number-of-calls-in-half-open-state: 3
+        ignore-exceptions:
+          - feign.FeignException$NotFound         # un 404 n'est pas une panne
+  timelimiter:
+    instances:
+      departementService:
+        timeout-duration: 5s                      # appel plus long = échec (défaut 1 s)
+```
+
+**Voir l'état du circuit :**
+
+- http://localhost:8083/actuator/circuitbreakers : état (`CLOSED`, `OPEN`, `HALF_OPEN`), taux d'échec, appels refusés
+- http://localhost:8083/actuator/health : composant `circuitBreakers` (`UP` ou `CIRCUIT_OPEN`)
+
+**Test réalisé** (`departement-service` arrêté brutalement, puis relancé) :
+
+| Étape | Résultat |
+|---|---|
+| appels 1 à 4 | 503 en **5 s** chacun (limite de temps atteinte), puis circuit **OPEN** |
+| appels suivants | 503 en **0,01 s** : plus aucun appel envoyé à `departement-service` |
+| liste des enseignants | 200, `depName: null` |
+| `departement-service` relancé | **HALF_OPEN** → appels de test réussis → **CLOSED** (~7 s) |
+| 6 appels sur un département inexistant | 6 × 404, **0 échec compté**, circuit resté fermé |
+
 ---
 
 ## Gestion des erreurs
@@ -320,7 +378,7 @@ Les erreurs sont interceptées par un `@RestControllerAdvice` (`GlobalExceptionH
 | **404** | département ou enseignant introuvable, ou URL inexistante |
 | **405** | méthode HTTP non supportée (ex. `DELETE /api/teachers`) |
 | **409** | code de département déjà utilisé, ou enseignant avec le même prénom et nom déjà existant |
-| **503** | aucune instance du service appelé ne répond (via la passerelle, ou `GET /api/teachers/{id}/departement`) |
+| **503** | aucune instance du service appelé ne répond (via la passerelle, ou `GET /api/teachers/{id}/departement`), ou circuit breaker ouvert |
 | **500** | erreur imprévue |
 
 ---
@@ -442,6 +500,6 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 - [x] API Gateway (point d'entrée unique)
 - [x] Tolérance aux pannes (retry + délais Eureka réduits)
 - [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
-- [ ] Circuit breaker (Resilience4j) avec réponse de repli
+- [x] Circuit breaker (Resilience4j) avec réponse de repli
 - [ ] Validation des DTO (`@NotBlank`, `@Valid`…)
 - [ ] Tests unitaires et d'intégration

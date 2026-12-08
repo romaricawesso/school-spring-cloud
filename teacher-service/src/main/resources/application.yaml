@@ -55,6 +55,26 @@ eureka:
     lease-renewal-interval-in-seconds: 5      # heartbeat toutes les 5 s (défaut 30 s)
     lease-expiration-duration-in-seconds: 15  # déclaré mort après 15 s sans heartbeat (défaut 90 s)
 
+# --- Circuit breaker (Resilience4j) sur les appels vers departement-service -----
+resilience4j:
+  circuitbreaker:
+    instances:
+      departementService:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10                     # on juge sur les 10 derniers appels
+        minimum-number-of-calls: 5                  # pas de décision avant 5 appels
+        failure-rate-threshold: 50                  # >= 50 % d'échecs -> circuit OUVERT
+        wait-duration-in-open-state: 10s            # reste ouvert 10 s (réponses de repli immédiates)
+        permitted-number-of-calls-in-half-open-state: 3   # puis 3 appels de test (MI-OUVERT)
+        automatic-transition-from-open-to-half-open-enabled: true
+        register-health-indicator: true             # état visible dans /actuator/health
+        ignore-exceptions:
+          - feign.FeignException$NotFound           # un 404 (département inexistant) n'est pas une panne
+  timelimiter:
+    instances:
+      departementService:
+        timeout-duration: 5s                        # un appel plus long compte comme un échec (défaut 1 s)
+
 management:
   endpoints:
     web:
@@ -65,6 +85,9 @@ management:
   endpoint:
     health:
       show-details: always      # détail de chaque composant (base, disque, Eureka...)
+  health:
+    circuitbreakers:
+      enabled: true             # état du circuit breaker dans /actuator/health
   info:
     env:
       enabled: true             # publie les propriétés info.* dans /actuator/info

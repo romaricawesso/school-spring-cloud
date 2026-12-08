@@ -1,16 +1,12 @@
 package org.romaric.teacherservice.service.impl;
 
-import feign.FeignException;
-import feign.RetryableException;
 import lombok.RequiredArgsConstructor;
-import org.romaric.teacherservice.client.DepartementClient;
+import org.romaric.teacherservice.client.DepartementServiceCaller;
 import org.romaric.teacherservice.dto.APIResponseDTO;
 import org.romaric.teacherservice.dto.DepartementResponseDTO;
 import org.romaric.teacherservice.dto.TeacherRequestDTO;
 import org.romaric.teacherservice.dto.TeacherResponseDTO;
 import org.romaric.teacherservice.entities.Teacher;
-import org.romaric.teacherservice.exceptions.DepartementNotFoundException;
-import org.romaric.teacherservice.exceptions.DepartementServiceUnavailableException;
 import org.romaric.teacherservice.exceptions.TeacherAlreadyExistsException;
 import org.romaric.teacherservice.exceptions.TeacherNotFoundException;
 import org.romaric.teacherservice.repository.TeacherRepository;
@@ -28,7 +24,8 @@ import java.util.Map;
 public class TeacherServiceImpl implements TeacherService {
 
     private final TeacherRepository teacherRepository;
-    private final DepartementClient departementClient;
+    // Appels vers departement-service via OpenFeign, protégés par le circuit breaker
+    private final DepartementServiceCaller departementServiceCaller;
 
     @Override
     public TeacherResponseDTO createTeacher(TeacherRequestDTO request) {
@@ -56,20 +53,10 @@ public class TeacherServiceImpl implements TeacherService {
     public APIResponseDTO getTeacherWithDepartement(Long id) {
         Teacher teacher = findOrThrow(id);
 
-        // Appel HTTP vers le departement-service : GET /api/departements/code/{depCode}
-        // Appel via OpenFeign : on appelle une simple méthode Java
-        DepartementResponseDTO departement;
-        try {
-            departement = departementClient.getDepartementByCode(teacher.getDepCode());
-        } catch (FeignException.NotFound ex) {
-            // Le departement-service a répondu 404 (→ 404)
-            throw new DepartementNotFoundException(
-                    "Département introuvable avec le code " + teacher.getDepCode());
-        } catch (RetryableException | FeignException.ServiceUnavailable ex) {
-            // Service injoignable, ou aucune instance enregistrée dans Eureka (→ 503)
-            throw new DepartementServiceUnavailableException(
-                    "Le departement-service est indisponible, réessayez plus tard", ex);
-        }
+        // GET /api/departements/code/{depCode} via OpenFeign + circuit breaker :
+        // département inexistant → 404 ; service en panne ou circuit ouvert → 503
+        DepartementResponseDTO departement =
+                departementServiceCaller.getDepartementByCode(teacher.getDepCode());
 
         // On a déjà le département : pas besoin d'un 2e appel pour le depName
         return new APIResponseDTO(toResponse(teacher, departement.getDepName()), departement);
@@ -114,19 +101,13 @@ public class TeacherServiceImpl implements TeacherService {
     }
 
     /**
-     * Récupère le nom du département via Feign.
-     * Si le département n'existe pas ou si le departement-service est arrêté,
-     * on renvoie null au lieu de faire échouer toute la requête.
+     * Récupère le nom du département (Feign + circuit breaker).
+     * Réponse de repli si le département n'existe pas, si le departement-service
+     * est arrêté ou si le circuit est ouvert : null, au lieu de faire échouer
+     * toute la requête.
      */
     private String fetchDepName(String depCode) {
-        if (depCode == null) {
-            return null;
-        }
-        try {
-            return departementClient.getDepartementByCode(depCode).getDepName();
-        } catch (FeignException ex) { // 404, service injoignable, etc.
-            return null;
-        }
+        return departementServiceCaller.getDepartementNameOrNull(depCode);
     }
 
     // Pour une liste : un seul appel par depCode différent (pas un appel par enseignant)
