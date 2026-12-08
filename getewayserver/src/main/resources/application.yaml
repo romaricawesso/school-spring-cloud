@@ -67,7 +67,18 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,gateway   # /actuator/gateway/routes liste les routes actives
+        # Tous les endpoints Actuator exposés (DEV uniquement) : http://localhost:<port>/actuator
+        # En production, limiter à health,info.
+        include: "*"
   endpoint:
+    health:
+      show-details: always      # détail de chaque composant (base, disque, Eureka...)
     gateway:
-      access: read-only
+      access: read-only         # /actuator/gateway/routes liste les routes actives
+  info:
+    env:
+      enabled: true             # publie les propriétés info.* dans /actuator/info
+    java:
+      enabled: true
+    os:
+      enabled: true

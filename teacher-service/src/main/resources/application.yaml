@@ -59,7 +59,19 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # Tous les endpoints Actuator exposés (DEV uniquement) : http://localhost:<port>/actuator
+        # En production, limiter à health,info.
+        include: "*"
+  endpoint:
+    health:
+      show-details: always      # détail de chaque composant (base, disque, Eureka...)
+  info:
+    env:
+      enabled: true             # publie les propriétés info.* dans /actuator/info
+    java:
+      enabled: true
+    os:
+      enabled: true
 
 # Valeurs de secours, utilisées seulement si le Config Server ne répond pas
 # (les valeurs du Config Server sont prioritaires)
