@@ -231,11 +231,45 @@ Grâce au *discovery locator*, chaque service enregistré dans Eureka est aussi 
 |---|---|
 | http://localhost:8761 | tableau de bord Eureka (instances enregistrées) |
 | http://localhost:8080/actuator/gateway/routes | routes actives de la passerelle |
-| http://localhost:8080/actuator/health | état de la passerelle |
-| http://localhost:8082/actuator/health | état du departement-service |
-| http://localhost:8083/actuator/health | état du teacher-service |
-| http://localhost:8761/actuator/health | état du serveur Eureka |
 | http://localhost:8888/departement-service/qa | configuration servie par le Config Server (service + profil) |
+
+### Actuator
+
+En développement, **tous les endpoints Actuator sont exposés** dans les 5 services (`management.endpoints.web.exposure.include: "*"`), avec le détail de santé de chaque composant (`health.show-details: always`).
+
+| Service | Liste des endpoints | Santé | Infos |
+|---|---|---|---|
+| configserver | http://localhost:8888/actuator | http://localhost:8888/actuator/health | http://localhost:8888/actuator/info |
+| eurekaserver | http://localhost:8761/actuator | http://localhost:8761/actuator/health | http://localhost:8761/actuator/info |
+| departement-service | http://localhost:8082/actuator | http://localhost:8082/actuator/health | http://localhost:8082/actuator/info |
+| teacher-service | http://localhost:8083/actuator | http://localhost:8083/actuator/health | http://localhost:8083/actuator/info |
+| getewayserver | http://localhost:8080/actuator | http://localhost:8080/actuator/health | http://localhost:8080/actuator/info |
+
+Endpoints utiles (à ajouter après `/actuator` sur le port du service, ex. http://localhost:8082/actuator/env) :
+
+| Endpoint | Contenu |
+|---|---|
+| `/health` | état détaillé : base H2, disque, Config Server, Eureka |
+| `/info` | version de Java, système d'exploitation |
+| `/env` | toutes les propriétés et leur source (Config Server, `application.yaml`…) |
+| `/configprops` | les `@ConfigurationProperties` (ex. `author`) |
+| `/beans` | tous les beans Spring |
+| `/mappings` | toutes les routes REST du service |
+| `/metrics` | métriques (mémoire, requêtes HTTP…), ex. `/metrics/jvm.memory.used` |
+| `/loggers` | niveaux de log, modifiables à chaud |
+| `/threaddump` | état des threads |
+| `/refresh` | **`POST`** : recharge la configuration depuis le Config Server (clients du Config Server) |
+| `/gateway/routes` | routes de la passerelle (getewayserver uniquement) |
+
+**Recharger la configuration sans redémarrer** : après un `push` dans `config-repo` :
+
+```powershell
+curl.exe -X POST http://localhost:8082/actuator/refresh
+```
+
+Les `@ConfigurationProperties` (ex. `/api/departements/author`) prennent la nouvelle valeur aussitôt. Les champs `@Value` (ex. `/api/departements/version`) nécessitent un redémarrage ou l'annotation `@RefreshScope`.
+
+> En production, limiter l'exposition à `health,info` : `/env` et `/configprops` affichent toute la configuration.
 
 ---
 
