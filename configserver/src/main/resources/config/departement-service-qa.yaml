@@ -1,7 +1,0 @@
-# departement-service, profil qa : http://localhost:8888/departement-service/qa
-# Côté Config Server, le nom <service>-<profil>.yaml est la convention attendue :
-# pas besoin de spring.config.activate.on-profile ici.
-
-author:
-  name: "romaric musk [QA]"
-  email: "awessoromaric@gmail.com[QA]"

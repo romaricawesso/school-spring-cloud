@@ -5,19 +5,21 @@ spring:
   application:
     name: configserver
 
-  # Mode "native" : la configuration est lue dans des fichiers locaux,
-  # sans dépôt Git (pratique en développement)
-  profiles:
-    active: native
-
+  # Mode "git" (par défaut) : la configuration est lue dans le dépôt GitHub config-repo
+  #   <service>.yaml          -> valeurs communes du service
+  #   <service>-<profil>.yaml -> valeurs propres à un profil (qa, prod...)
   cloud:
     config:
       server:
-        native:
-          # Dossier src/main/resources/config/ :
-          #   <service>.yaml          -> valeurs communes du service
-          #   <service>-<profil>.yaml -> valeurs propres à un profil (qa, prod...)
-          search-locations: classpath:/config
+        git:
+          uri: https://github.com/romaricawesso/config-repo.git
+          default-label: main       # branche lue par défaut
+          clone-on-start: true      # clone le dépôt au démarrage (erreur visible tout de suite si l'URL est fausse)
+          timeout: 10               # secondes pour joindre GitHub
+          force-pull: true          # écrase la copie locale si elle diverge du dépôt
+          # Dépôt privé : décommenter et fournir un token GitHub (jamais en clair dans Git)
+          # username: romaricawesso
+          # password: ${GITHUB_TOKEN}
 
 management:
   endpoints:

@@ -31,3 +31,6 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Dépôt de configuration (dépôt Git séparé : github.com/romaricawesso/config-repo) ###
+config-repo/

@@ -327,10 +327,23 @@ routes:
 
 ### Config Server
 
-Le `configserver` est en mode **native** : il lit ses fichiers dans `configserver/src/main/resources/config/`, sans dépôt Git.
+Le `configserver` est en mode **git** : il lit ses fichiers dans le dépôt GitHub **[romaricawesso/config-repo](https://github.com/romaricawesso/config-repo)** (branche `main`).
+
+```yaml
+spring:
+  cloud:
+    config:
+      server:
+        git:
+          uri: https://github.com/romaricawesso/config-repo.git
+          default-label: main
+          clone-on-start: true
+```
+
+Le dépôt est cloné localement dans le dossier `config-repo/` du projet. Ce dossier a **son propre Git** (relié à `config-repo` sur GitHub) et il est exclu du dépôt principal par le `.gitignore`.
 
 ```
-config/
+config-repo/                        ← dépôt Git séparé : github.com/romaricawesso/config-repo
 ├── departement-service.yaml        ← valeurs communes (build, author)
 ├── departement-service-qa.yaml     ← profil qa
 ├── departement-service-prod.yaml   ← profil prod
@@ -340,6 +353,19 @@ config/
 ```
 
 Nom des fichiers : `<spring.application.name>-<profil>.yaml`. Les valeurs du Config Server sont **prioritaires** sur le `application.yaml` local du service.
+
+Modifier une valeur :
+
+```bash
+cd config-repo
+# modifier le fichier YAML, puis :
+git commit -am "Nouvelle valeur pour ..."
+git push
+```
+
+Le configserver relit GitHub à chaque requête : il suffit de **redémarrer le service** concerné, pas le configserver.
+
+> Après un nouveau clone de `school-spring-cloud`, le dossier `config-repo/` est absent (il est ignoré). Pour l'obtenir : `git clone https://github.com/romaricawesso/config-repo.git`. Il n'est pas nécessaire pour lancer le projet : le configserver lit directement GitHub.
 
 Choisir le profil d'un service :
 
@@ -381,7 +407,7 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 - [x] Eureka Server (découverte des services)
 - [x] API Gateway (point d'entrée unique)
 - [x] Tolérance aux pannes (retry + délais Eureka réduits)
-- [x] Config Server (configuration centralisée, profils qa / prod)
+- [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
 - [ ] Circuit breaker (Resilience4j) avec réponse de repli
 - [ ] Validation des DTO (`@NotBlank`, `@Valid`…)
 - [ ] Tests unitaires et d'intégration
