@@ -400,11 +400,40 @@ Les erreurs sont interceptées par un `@RestControllerAdvice` (`GlobalExceptionH
 
 | Code | Quand |
 |---|---|
+| **400** | données invalides (voir *Validation des données* ci-dessous), ou corps JSON absent ou mal formé |
 | **404** | département ou enseignant introuvable, ou URL inexistante |
 | **405** | méthode HTTP non supportée (ex. `DELETE /api/teachers`) |
 | **409** | code de département déjà utilisé, ou enseignant avec le même prénom et nom déjà existant |
 | **503** | aucune instance du service appelé ne répond (via la passerelle, ou `GET /api/teachers/{id}/departement`), ou circuit breaker ouvert |
 | **500** | erreur imprévue |
+
+### Validation des données
+
+Les DTO reçus en `POST` et `PUT` sont vérifiés avec Bean Validation (`spring-boot-starter-validation`). Les règles sont des annotations sur les champs du DTO, et `@Valid` dans le controller déclenche la vérification.
+
+| DTO | Champ | Règle |
+|---|---|---|
+| `DepartementRequestDTO` | `depName` | obligatoire, de 2 à 100 caractères |
+| | `depCode` | obligatoire, de 2 à 10 lettres majuscules ou chiffres (ex. `INFO`) |
+| `TeacherRequestDTO` | `firstName` | obligatoire, 50 caractères au plus |
+| | `lastName` | obligatoire, 50 caractères au plus |
+| | `depCode` | facultatif ; s'il est donné, même format que ci-dessus |
+
+Si une règle n'est pas respectée, la réponse est un **400** avec la liste des erreurs par champ :
+
+```json
+{
+  "timestamp": "2026-12-10T14:34:05.61",
+  "status": 400,
+  "error": "Bad Request",
+  "message": "Les données envoyées ne sont pas valides",
+  "path": "/api/departements",
+  "errors": {
+    "depCode": "Le code du département est obligatoire",
+    "depName": "Le nom du département est obligatoire"
+  }
+}
+```
 
 ---
 
@@ -527,5 +556,5 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 - [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
 - [x] Circuit breaker (Resilience4j) avec réponse de repli
 - [ ] Docker : `Dockerfile` par service + `docker-compose.yml` écrits, à tester sur une machine avec Docker
-- [ ] Validation des DTO (`@NotBlank`, `@Valid`…)
+- [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [ ] Tests unitaires et d'intégration

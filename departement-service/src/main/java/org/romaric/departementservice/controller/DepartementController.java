@@ -4,6 +4,7 @@ import org.romaric.departementservice.config.AuthorProperties;
 import org.romaric.departementservice.dto.DepartementRequestDTO;
 import org.romaric.departementservice.dto.DepartementResponseDTO;
 import org.romaric.departementservice.service.DepartementService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -31,7 +32,7 @@ public class DepartementController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public DepartementResponseDTO create(@RequestBody DepartementRequestDTO request) {
+    public DepartementResponseDTO create(@Valid @RequestBody DepartementRequestDTO request) {
         return departementService.createDepartement(request);
     }
 
@@ -52,7 +53,7 @@ public class DepartementController {
 
     @PutMapping("/{id}")
     public DepartementResponseDTO update(@PathVariable Long id,
-                                         @RequestBody DepartementRequestDTO request) {
+                                         @Valid @RequestBody DepartementRequestDTO request) {
         return departementService.updateDepartement(id, request);
     }
 

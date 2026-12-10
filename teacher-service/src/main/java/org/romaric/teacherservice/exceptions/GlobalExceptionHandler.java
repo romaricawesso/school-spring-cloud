@@ -3,10 +3,15 @@ package org.romaric.teacherservice.exceptions;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Intercepte les exceptions levées par TOUS les controllers
@@ -37,6 +42,29 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleServiceUnavailable(DepartementServiceUnavailableException ex,
                                                                   HttpServletRequest request) {
         return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request);
+    }
+
+    // @Valid : un ou plusieurs champs du DTO ne respectent pas les règles -> 400
+    // avec la liste des erreurs par champ
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex,
+                                                          HttpServletRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
+            // un seul message par champ (le premier)
+            errors.putIfAbsent(fieldError.getField(), fieldError.getDefaultMessage());
+        }
+        ResponseEntity<ErrorResponse> response =
+                build(HttpStatus.BAD_REQUEST, "Les données envoyées ne sont pas valides", request);
+        response.getBody().setErrors(errors);
+        return response;
+    }
+
+    // Corps de la requête absent ou JSON mal formé -> 400 (au lieu de 500)
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ErrorResponse> handleUnreadable(HttpMessageNotReadableException ex,
+                                                          HttpServletRequest request) {
+        return build(HttpStatus.BAD_REQUEST, "Corps de la requête absent ou JSON invalide", request);
     }
 
     // Filet de sécurité : toute autre erreur

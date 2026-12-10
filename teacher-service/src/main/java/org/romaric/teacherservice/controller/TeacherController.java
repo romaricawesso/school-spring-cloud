@@ -6,6 +6,7 @@ import org.romaric.teacherservice.dto.APIResponseDTO;
 import org.romaric.teacherservice.dto.TeacherRequestDTO;
 import org.romaric.teacherservice.dto.TeacherResponseDTO;
 import org.romaric.teacherservice.service.TeacherService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -28,7 +29,7 @@ public class TeacherController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public TeacherResponseDTO create(@RequestBody TeacherRequestDTO request) {
+    public TeacherResponseDTO create(@Valid @RequestBody TeacherRequestDTO request) {
         return teacherService.createTeacher(request);
     }
 
@@ -54,7 +55,7 @@ public class TeacherController {
     }
 
     @PutMapping("/{id}")
-    public TeacherResponseDTO update(@PathVariable Long id, @RequestBody TeacherRequestDTO request) {
+    public TeacherResponseDTO update(@PathVariable Long id, @Valid @RequestBody TeacherRequestDTO request) {
         return teacherService.updateTeacher(id, request);
     }
 
