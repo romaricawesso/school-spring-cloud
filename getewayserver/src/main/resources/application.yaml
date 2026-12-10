@@ -7,7 +7,7 @@ spring:
 
   # Config Server optionnel : la passerelle démarre même si le config-server n'est pas lancé
   config:
-    import: optional:configserver:http://localhost:8888
+    import: optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}   # CONFIG_SERVER_URL : fixée par docker-compose
 
   cloud:
     loadbalancer:
@@ -54,7 +54,7 @@ eureka:
   client:
     enabled: true
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}   # EUREKA_URL : fixée par docker-compose
     register-with-eureka: true
     fetch-registry: true
     registry-fetch-interval-seconds: 5        # relit le registre toutes les 5 s (défaut 30 s)

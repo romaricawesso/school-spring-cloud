@@ -1,0 +1,91 @@
+# Lance toute l'architecture dans Docker :
+#   docker compose up --build        (1er lancement : compile les 5 images, quelques minutes)
+#   docker compose down              (arrête et supprime les conteneurs)
+#
+# Entre conteneurs, on ne parle pas à "localhost" mais au NOM du service
+# (configserver, eurekaserver...) : d'où les variables CONFIG_SERVER_URL et EUREKA_URL,
+# lues par les application.yaml (valeur par défaut = localhost hors Docker).
+#
+# Ordre de démarrage : configserver -> eurekaserver -> departement-service x2
+#                      -> teacher-service -> getewayserver
+# Chaque service attend que le précédent soit "healthy" (port ouvert).
+
+x-healthcheck: &port-check
+  interval: 10s
+  timeout: 3s
+  retries: 18          # jusqu'à 3 min pour démarrer
+  start_period: 20s
+
+x-client-env: &client-env
+  CONFIG_SERVER_URL: http://configserver:8888
+  EUREKA_URL: http://eurekaserver:8761/eureka
+
+services:
+
+  configserver:
+    build: ./configserver
+    ports:
+      - "8888:8888"
+    # Lit la configuration sur GitHub (romaricawesso/config-repo) : il faut Internet
+    healthcheck:
+      <<: *port-check
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8888"]
+
+  eurekaserver:
+    build: ./eurekaserver
+    ports:
+      - "8761:8761"     # tableau de bord : http://localhost:8761
+    depends_on:
+      configserver:
+        condition: service_healthy
+    healthcheck:
+      <<: *port-check
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8761"]
+
+  departement-service:
+    build: ./departement-service
+    ports:
+      - "8082:8082"
+    environment:
+      <<: *client-env
+    depends_on:
+      eurekaserver:
+        condition: service_healthy
+    healthcheck:
+      <<: *port-check
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8082"]
+
+  # 2e instance de departement-service (même image) : montre le load balancing
+  # et la tolérance aux pannes (docker compose stop departement-service-2)
+  departement-service-2:
+    build: ./departement-service
+    ports:
+      - "8084:8082"     # accessible en direct sur 8084 depuis la machine
+    environment:
+      <<: *client-env
+    depends_on:
+      eurekaserver:
+        condition: service_healthy
+
+  teacher-service:
+    build: ./teacher-service
+    ports:
+      - "8083:8083"
+    environment:
+      <<: *client-env
+    depends_on:
+      departement-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *port-check
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8083"]
+
+  getewayserver:
+    build: ./getewayserver
+    ports:
+      - "8080:8080"     # point d'entrée unique : http://localhost:8080/api/...
+    environment:
+      <<: *client-env
+    depends_on:
+      teacher-service:
+        condition: service_healthy

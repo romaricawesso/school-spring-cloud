@@ -155,6 +155,31 @@ Au démarrage, un `CommandLineRunner` insère des données de test :
 
 > Les bases H2 sont **en mémoire** : elles sont vidées à chaque arrêt et remplies à nouveau au démarrage.
 
+### Lancer avec Docker (optionnel)
+
+> ⚠️ Ces fichiers n'ont **pas encore été testés** : Docker n'est pas installé sur la machine de développement (Windows Server dans une machine virtuelle, sans virtualisation imbriquée). Il faut une machine avec Docker Desktop (Windows 10/11, macOS) ou Docker Engine (Linux).
+
+Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance tout dans le bon ordre : configserver → eurekaserver → departement-service ×2 → teacher-service → getewayserver.
+
+```bash
+docker compose up --build     # 1er lancement : quelques minutes (compilation des 5 images)
+docker compose ps             # état des conteneurs
+docker compose logs -f teacher-service
+docker compose stop departement-service-2   # test de tolérance aux pannes
+docker compose down           # tout arrêter
+```
+
+Les liens restent les mêmes : `http://localhost:8080/api/...` (passerelle), `http://localhost:8761` (Eureka), `http://localhost:8888` (Config Server). La 2ᵉ instance de departement-service est sur `http://localhost:8084`.
+
+Dans Docker, un conteneur ne peut pas joindre les autres par `localhost`, mais par le **nom du service**. Les `application.yaml` lisent donc deux variables, fixées par `docker-compose.yml` :
+
+| Variable | Dans Docker | Valeur par défaut (hors Docker) |
+|---|---|---|
+| `CONFIG_SERVER_URL` | `http://configserver:8888` | `http://localhost:8888` |
+| `EUREKA_URL` | `http://eurekaserver:8761/eureka` | `http://localhost:8761/eureka` |
+
+Le Config Server lit `config-repo` sur GitHub : le conteneur a besoin d'Internet.
+
 ---
 
 ## Endpoints (via la passerelle)
@@ -501,5 +526,6 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 - [x] Tolérance aux pannes (retry + délais Eureka réduits)
 - [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
 - [x] Circuit breaker (Resilience4j) avec réponse de repli
+- [ ] Docker : `Dockerfile` par service + `docker-compose.yml` écrits, à tester sur une machine avec Docker
 - [ ] Validation des DTO (`@NotBlank`, `@Valid`…)
 - [ ] Tests unitaires et d'intégration
