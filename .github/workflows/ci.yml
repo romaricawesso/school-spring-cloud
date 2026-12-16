@@ -82,9 +82,12 @@ jobs:
       # et teacher-service doivent relire le registre : on attend que tout réponde.
       - name: Attendre l'enregistrement dans Eureka
         run: |
+          # GitHub lance les scripts avec "bash -e -o pipefail" : la 1re commande en échec
+          # arrête tout. Tant que les services démarrent, curl échoue (connexion refusée) :
+          # "|| true" évite d'arrêter la boucle.
           for i in $(seq 1 60); do
-            nb=$(curl -s -H "Accept: application/json" http://localhost:8761/eureka/apps/DEPARTEMENT-SERVICE | grep -o "\"instanceId\"" | wc -l)
-            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement)
+            nb=$(curl -s -H "Accept: application/json" http://localhost:8761/eureka/apps/DEPARTEMENT-SERVICE | grep -o "\"instanceId\"" | wc -l || true)
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement || true)
             echo "essai $i : instances departement-service = $nb, passerelle -> HTTP $code"
             if [ "$nb" -eq 2 ] && [ "$code" = "200" ]; then
               echo "Architecture prête"
@@ -100,9 +103,9 @@ jobs:
           # check <méthode> <url> <code HTTP attendu> <texte attendu dans la réponse> [corps JSON]
           check() {
             if [ -n "$5" ]; then
-              code=$(curl -s -o body.txt -w "%{http_code}" -X "$1" "$2" -H "Content-Type: application/json" -d "$5")
+              code=$(curl -s -o body.txt -w "%{http_code}" -X "$1" "$2" -H "Content-Type: application/json" -d "$5" || true)
             else
-              code=$(curl -s -o body.txt -w "%{http_code}" -X "$1" "$2")
+              code=$(curl -s -o body.txt -w "%{http_code}" -X "$1" "$2" || true)
             fi
             if [ "$code" = "$3" ] && grep -q "$4" body.txt; then
               echo "OK    $1 $2 -> $code"
@@ -142,7 +145,7 @@ jobs:
           docker compose stop departement-service-2
           erreurs=0
           for i in $(seq 1 20); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement)
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement || true)
             echo "appel $i -> HTTP $code"
             [ "$code" = "200" ] || erreurs=$((erreurs + 1))
             sleep 1
