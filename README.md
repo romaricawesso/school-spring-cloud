@@ -159,7 +159,7 @@ Au démarrage, un `CommandLineRunner` insère des données de test :
 
 ### Lancer avec Docker (optionnel)
 
-> ⚠️ Ces fichiers n'ont **pas encore été testés** : Docker n'est pas installé sur la machine de développement (Windows Server dans une machine virtuelle, sans virtualisation imbriquée). Il faut une machine avec Docker Desktop (Windows 10/11, macOS) ou Docker Engine (Linux).
+> Docker n'est pas installé sur la machine de développement (Windows Server dans une machine virtuelle, sans virtualisation imbriquée). Ces fichiers sont testés **par la CI** : à chaque push, GitHub lance `docker compose up` et vérifie toute l'architecture (voir *Intégration continue*). Pour les lancer soi-même, il faut une machine avec Docker Desktop (Windows 10/11, macOS) ou Docker Engine (Linux).
 
 Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance tout dans le bon ordre : configserver → eurekaserver → departement-service ×2 → teacher-service → getewayserver.
 
@@ -577,7 +577,7 @@ Le fichier `.github/workflows/ci.yml` est lancé par GitHub à chaque push sur `
 | Job | Ce qu'il fait |
 |---|---|
 | **build** (×5, en parallèle) | pour chaque service : Java 21, puis `./mvnw -B verify` (compilation, tests, jar). Si un test échoue, les rapports sont téléchargeables dans le résumé de l'exécution |
-| **docker** | si les 5 builds passent : `docker compose build`, qui construit les 5 images et vérifie les `Dockerfile` |
+| **docker** | si les 5 builds passent : construit les 5 images, lance tout avec `docker compose up`, puis teste de bout en bout (Config Server, Eureka, passerelle, OpenFeign, validation, tolérance aux pannes) |
 
 ### Principe
 
@@ -705,25 +705,50 @@ C'est l'équivalent d'un `cd <service>` avant chaque commande : `./mvnw` s'exéc
 - `if: failure()` : cette étape ne s'exécute **que si une étape précédente a échoué**.
 - Elle envoie alors les rapports de tests (`target/surefire-reports/`) sous forme d'**artifact** : un fichier zip téléchargeable en bas de la page de l'exécution. La machine étant détruite à la fin, c'est le seul moyen de récupérer ces rapports.
 
-**Job `docker`**
+**Job `docker` : test de bout en bout avec Docker Compose**
+
+Ce job lance **toute l'architecture** dans Docker, sur la machine de GitHub, puis l'appelle comme un vrai client. Les machines Ubuntu de GitHub ont **Docker déjà installé** : cela teste les `Dockerfile` et `docker-compose.yml` même quand Docker ne peut pas tourner sur la machine de développement.
 
 ```yaml
   docker:
-    name: Construction des images Docker
+    name: Docker Compose (test de bout en bout)
     runs-on: ubuntu-latest
     needs: build
-
-    steps:
-      - name: Récupérer le code
-        uses: actions/checkout@v5
-
-      - name: Construire les 5 images (docker-compose.yml)
-        run: docker compose build
+    timeout-minutes: 20
 ```
 
-- `needs: build` : ce job **attend que les 5 jobs `build` réussissent**. Si un seul échoue, il ne démarre pas : inutile de construire des images d'un code cassé. Sans `needs`, tous les jobs tourneraient en même temps.
-- Les machines Ubuntu de GitHub ont **Docker déjà installé**. `docker compose build` lit `docker-compose.yml` et construit les 5 images avec les `Dockerfile`. Cela vérifie les `Dockerfile` même quand Docker ne peut pas tourner sur la machine de développement.
-- On fait seulement `build`, pas `up` : on vérifie que les images se construisent, sans lancer les conteneurs.
+- `needs: build` : ce job **attend que les 5 jobs `build` réussissent**. Si un seul échoue, il ne démarre pas : inutile de lancer un code cassé. Sans `needs`, tous les jobs tourneraient en même temps.
+- `timeout-minutes: 20` : si un service reste bloqué, le job s'arrête au bout de 20 min (6 h par défaut).
+
+Ses étapes, dans l'ordre :
+
+| Étape | Commande | Rôle |
+|---|---|---|
+| Construire les images | `docker compose build` | construit les 5 images avec les `Dockerfile` |
+| Lancer l'architecture | `docker compose up -d --wait --wait-timeout 300` | `-d` : en arrière-plan ; `--wait` : attend que les conteneurs soient démarrés, et *healthy* pour ceux qui ont un healthcheck (5 min au plus) |
+| Attendre l'enregistrement dans Eureka | boucle de `curl` toutes les 5 s | un conteneur démarré n'est pas encore utilisable : il doit s'enregistrer dans Eureka, puis la passerelle et teacher-service doivent relire le registre. On attend les **2 instances** de departement-service et une réponse 200 de `/api/teachers/1/departement` via la passerelle |
+| Tester les services | fonction `check` (voir ci-dessous) | appels de bout en bout, comme un vrai client |
+| Tester la tolérance aux pannes | `docker compose stop departement-service-2`, puis 20 appels | grâce au retry du load balancer, les **20 appels doivent réussir** malgré l'instance arrêtée |
+| Logs des conteneurs | `docker compose logs` (si `failure()`) | en cas d'échec, les logs des 6 conteneurs s'affichent dans l'exécution |
+| Tout arrêter | `docker compose down` (si `always()`) | toujours exécutée, même après un échec |
+
+La fonction `check` appelle une URL avec `curl` et vérifie **le code HTTP et un texte attendu** dans la réponse. Sinon, elle affiche la réponse et fait échouer le job :
+
+```bash
+# check <méthode> <url> <code HTTP attendu> <texte attendu> [corps JSON]
+check GET  http://localhost:8080/api/teachers/1/departement 200 "Informatique"
+check POST http://localhost:8080/api/departements           400 "errors" '{}'
+```
+
+| Ce qui est vérifié | Appel | Attendu |
+|---|---|---|
+| Config Server | `GET :8888/teacher-service/default` | 200 |
+| Eureka | `GET :8761/eureka/apps` | les 3 clients enregistrés (DEPARTEMENT-SERVICE, TEACHER-SERVICE, GETEWAYSERVER) |
+| Passerelle → departement-service | `GET :8080/api/departements` et `/code/XYZ` | 200 avec `INFO`, puis 404 |
+| Passerelle → teacher-service → departement-service (OpenFeign) | `GET :8080/api/teachers/1/departement` | 200 avec `Informatique` |
+| Validation des DTO | `POST :8080/api/departements` avec `{}` | 400 avec `errors` |
+| Configuration du Config Server | `GET :8080/api/teachers/author` | 200 |
+| Tolérance aux pannes | 20 × `GET :8080/api/teachers/1/departement` après l'arrêt d'une instance | 0 erreur |
 
 ### Ce qui se passe après un `git push`
 
@@ -741,7 +766,7 @@ GitHub voit .github/workflows/ci.yml + "on: push, main" → lance le workflow
    │
    │  les 5 ✅ ?
    ▼
-machine 6 : docker → checkout → docker compose build
+machine 6 : docker → checkout → docker compose build → up → tests de bout en bout → down
    │
    ▼
 résultat global ✅ ou ❌ → affiché dans Actions, sur le commit et dans le badge du README
@@ -770,7 +795,7 @@ GitHub fournit automatiquement une image à l'adresse `.../workflows/ci.yml/badg
 - [x] Tolérance aux pannes (retry + délais Eureka réduits)
 - [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
 - [x] Circuit breaker (Resilience4j) avec réponse de repli
-- [ ] Docker : `Dockerfile` par service + `docker-compose.yml` (images construites par la CI ; lancement complet à tester sur une machine avec Docker)
+- [x] Docker : `Dockerfile` par service + `docker-compose.yml`, testés de bout en bout par la CI
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
 - [x] Tests unitaires (services, controllers, repository, circuit breaker) : 41 tests

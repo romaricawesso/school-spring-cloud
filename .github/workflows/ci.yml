@@ -3,8 +3,9 @@
 # À chaque push sur main et à chaque pull request, GitHub lance une machine
 # Linux (runner) qui :
 #   1. compile et teste chacun des 5 services (job "build", en parallèle) ;
-#   2. si tout passe, construit les 5 images Docker (job "docker"),
-#      ce qui vérifie les Dockerfile sans avoir Docker sur sa machine.
+#   2. si tout passe, construit les 5 images Docker, lance toute l'architecture
+#      avec docker compose et la teste de bout en bout (job "docker") :
+#      Config Server, Eureka, passerelle, OpenFeign, validation, tolérance aux pannes.
 #
 # Résultats : onglet "Actions" du dépôt GitHub.
 
@@ -60,9 +61,10 @@ jobs:
           path: ${{ matrix.module }}/target/surefire-reports/
 
   docker:
-    name: Construction des images Docker
+    name: Docker Compose (test de bout en bout)
     runs-on: ubuntu-latest
     needs: build            # seulement si les 5 services compilent et passent leurs tests
+    timeout-minutes: 20     # sécurité : un service bloqué n'occupe pas la machine 6 h
 
     steps:
       - name: Récupérer le code
@@ -70,3 +72,90 @@ jobs:
 
       - name: Construire les 5 images (docker-compose.yml)
         run: docker compose build
+
+      # --wait : attend que tous les conteneurs soient démarrés, et "healthy" pour
+      # ceux qui ont un healthcheck (configserver, eurekaserver, departement-service, teacher-service)
+      - name: Lancer l'architecture (docker compose up)
+        run: docker compose up -d --wait --wait-timeout 300
+
+      # Les services démarrés doivent encore s'enregistrer dans Eureka, puis la passerelle
+      # et teacher-service doivent relire le registre : on attend que tout réponde.
+      - name: Attendre l'enregistrement dans Eureka
+        run: |
+          for i in $(seq 1 60); do
+            nb=$(curl -s -H "Accept: application/json" http://localhost:8761/eureka/apps/DEPARTEMENT-SERVICE | grep -o "\"instanceId\"" | wc -l)
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement)
+            echo "essai $i : instances departement-service = $nb, passerelle -> HTTP $code"
+            if [ "$nb" -eq 2 ] && [ "$code" = "200" ]; then
+              echo "Architecture prête"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "L'architecture n'est pas prête après 5 minutes"
+          exit 1
+
+      - name: Tester les services
+        run: |
+          # check <méthode> <url> <code HTTP attendu> <texte attendu dans la réponse> [corps JSON]
+          check() {
+            if [ -n "$5" ]; then
+              code=$(curl -s -o body.txt -w "%{http_code}" -X "$1" "$2" -H "Content-Type: application/json" -d "$5")
+            else
+              code=$(curl -s -o body.txt -w "%{http_code}" -X "$1" "$2")
+            fi
+            if [ "$code" = "$3" ] && grep -q "$4" body.txt; then
+              echo "OK    $1 $2 -> $code"
+            else
+              echo "ÉCHEC $1 $2 -> $code (attendu $3 contenant \"$4\")"
+              cat body.txt; echo
+              exit 1
+            fi
+          }
+
+          echo "--- Config Server"
+          check GET http://localhost:8888/teacher-service/default 200 "teacher-service"
+
+          echo "--- Eureka : les 4 services enregistrés"
+          check GET http://localhost:8761/eureka/apps 200 "DEPARTEMENT-SERVICE"
+          check GET http://localhost:8761/eureka/apps 200 "TEACHER-SERVICE"
+          check GET http://localhost:8761/eureka/apps 200 "GETEWAYSERVER"
+
+          echo "--- Passerelle -> departement-service"
+          check GET http://localhost:8080/api/departements 200 "INFO"
+          check GET http://localhost:8080/api/departements/code/XYZ 404 "introuvable"
+
+          echo "--- Passerelle -> teacher-service -> departement-service (OpenFeign)"
+          check GET http://localhost:8080/api/teachers 200 "Dupont"
+          check GET http://localhost:8080/api/teachers/1/departement 200 "Informatique"
+
+          echo "--- Validation des DTO"
+          check POST http://localhost:8080/api/departements 400 "errors" '{}'
+
+          echo "--- Configuration lue dans le Config Server"
+          check GET http://localhost:8080/api/teachers/author 200 "name"
+
+      # On arrête une des 2 instances de departement-service : grâce au retry du
+      # load balancer, teacher-service doit continuer à répondre sans erreur.
+      - name: Tester la tolérance aux pannes
+        run: |
+          docker compose stop departement-service-2
+          erreurs=0
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement)
+            echo "appel $i -> HTTP $code"
+            [ "$code" = "200" ] || erreurs=$((erreurs + 1))
+            sleep 1
+          done
+          echo "$erreurs erreur(s) sur 20 appels"
+          [ "$erreurs" -eq 0 ]
+
+      - name: Logs des conteneurs (en cas d'échec)
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color
+
+      - name: Tout arrêter
+        if: always()        # même si un test a échoué
+        run: docker compose down
