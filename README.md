@@ -1,5 +1,7 @@
 # school-spring-cloud
 
+[![CI](https://github.com/romaricawesso/school-spring-cloud/actions/workflows/ci.yml/badge.svg)](https://github.com/romaricawesso/school-spring-cloud/actions/workflows/ci.yml)
+
 Application de gestion scolaire en **microservices** avec **Spring Boot 4** et **Spring Cloud**.
 
 Le projet contient :
@@ -548,6 +550,21 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 
 ---
 
+## Intégration continue (GitHub Actions)
+
+Le fichier `.github/workflows/ci.yml` est lancé par GitHub à chaque push sur `main`, à chaque pull request, ou à la main (onglet **Actions** → **CI** → **Run workflow**).
+
+| Job | Ce qu'il fait |
+|---|---|
+| **build** (×5, en parallèle) | pour chaque service : Java 21, puis `./mvnw -B verify` (compilation, tests, jar). Si un test échoue, les rapports sont téléchargeables dans le résumé de l'exécution |
+| **docker** | si les 5 builds passent : `docker compose build`, qui construit les 5 images et vérifie les `Dockerfile` |
+
+Le badge en haut du README montre l'état de la dernière exécution sur `main` (vert = tout passe).
+
+> Les scripts `mvnw` doivent être exécutables pour le runner Linux. Si un nouveau service est ajouté depuis Windows : `git update-index --chmod=+x <service>/mvnw`.
+
+---
+
 ## Prochaines étapes
 
 - [x] Eureka Server (découverte des services)
@@ -555,6 +572,7 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 - [x] Tolérance aux pannes (retry + délais Eureka réduits)
 - [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
 - [x] Circuit breaker (Resilience4j) avec réponse de repli
-- [ ] Docker : `Dockerfile` par service + `docker-compose.yml` écrits, à tester sur une machine avec Docker
+- [ ] Docker : `Dockerfile` par service + `docker-compose.yml` (images construites par la CI ; lancement complet à tester sur une machine avec Docker)
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
+- [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
 - [ ] Tests unitaires et d'intégration
