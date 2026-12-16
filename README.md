@@ -572,16 +572,194 @@ Les tests unitaires ne démarrent ni Spring, ni base, ni Eureka : ils simulent l
 
 ## Intégration continue (GitHub Actions)
 
-Le fichier `.github/workflows/ci.yml` est lancé par GitHub à chaque push sur `main`, à chaque pull request, ou à la main (onglet **Actions** → **CI** → **Run workflow**).
+Le fichier `.github/workflows/ci.yml` est lancé par GitHub à chaque push sur `main`, à chaque pull request, ou à la main (onglet **Actions** → **CI** → **Run workflow**). Résultats : onglet **Actions** du dépôt.
 
 | Job | Ce qu'il fait |
 |---|---|
 | **build** (×5, en parallèle) | pour chaque service : Java 21, puis `./mvnw -B verify` (compilation, tests, jar). Si un test échoue, les rapports sont téléchargeables dans le résumé de l'exécution |
 | **docker** | si les 5 builds passent : `docker compose build`, qui construit les 5 images et vérifie les `Dockerfile` |
 
-Le badge en haut du README montre l'état de la dernière exécution sur `main` (vert = tout passe).
+### Principe
 
-> Les scripts `mvnw` doivent être exécutables pour le runner Linux. Si un nouveau service est ajouté depuis Windows : `git update-index --chmod=+x <service>/mvnw`.
+GitHub Actions lit automatiquement tous les fichiers `.yml` du dossier `.github/workflows/`. Chacun est un **workflow** : une suite de tâches que GitHub exécute sur ses propres machines. Il n'y a rien à installer ni à configurer sur GitHub : il suffit que le fichier soit poussé.
+
+```
+workflow (ci.yml)
+ └── jobs  : tâches indépendantes, chacune sur sa propre machine
+      └── steps : étapes exécutées dans l'ordre, sur la même machine
+```
+
+### Le fichier, partie par partie
+
+**Nom et déclencheurs**
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+```
+
+- `name` : le nom affiché dans l'onglet Actions.
+- `on` : **quand** le workflow se lance :
+  - à chaque `git push` sur `main` ;
+  - à chaque pull request vers `main`, pour tester une branche avant de la fusionner ;
+  - à la main avec `workflow_dispatch`, grâce au bouton **Run workflow**.
+
+**Job `build` et machine utilisée**
+
+```yaml
+jobs:
+  build:
+    name: Build & tests (${{ matrix.module }})
+    runs-on: ubuntu-latest
+```
+
+- `runs-on: ubuntu-latest` : GitHub démarre une **machine virtuelle Ubuntu neuve et vide**, détruite à la fin. La CI repart de zéro à chaque fois, sans rien de la machine du développeur : c'est ce qui la rend fiable.
+- `${{ ... }}` est la syntaxe des **variables** de GitHub Actions.
+
+**La matrice : un job par service**
+
+```yaml
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - configserver
+          - eurekaserver
+          - departement-service
+          - teacher-service
+          - getewayserver
+```
+
+Le projet compte **5 projets Maven indépendants**, chacun avec son `pom.xml` et son `mvnw`, sans `pom.xml` parent qui les regroupe. Il faut donc les construire un par un.
+
+- Au lieu d'écrire 5 fois le même job, la **matrice** demande à GitHub de lancer ce job 5 fois, une fois pour chaque valeur de `module`.
+- Les 5 jobs tournent **en parallèle**, sur 5 machines. Dans chacun, `${{ matrix.module }}` vaut le nom du service. C'est pour cela que l'onglet Actions affiche 5 lignes *Build & tests (...)*.
+- `fail-fast: false` : si un service échoue, les 4 autres continuent. Sans cette ligne, GitHub annulerait les autres, et on ne saurait pas s'ils passent.
+
+**Le dossier de travail**
+
+```yaml
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+```
+
+C'est l'équivalent d'un `cd <service>` avant chaque commande : `./mvnw` s'exécute dans le bon dossier.
+
+**Étape 1 : récupérer le code**
+
+```yaml
+      - name: Récupérer le code
+        uses: actions/checkout@v5
+```
+
+- La machine est vide au départ : cette étape fait un `git clone` du dépôt, à la version du commit poussé.
+- `uses:` utilise une **action toute faite**, publiée par GitHub (ici `actions/checkout`, en version 5). C'est comme une bibliothèque : on n'écrit pas le code soi-même.
+
+**Étape 2 : installer Java**
+
+```yaml
+      - name: Installer Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: ${{ matrix.module }}/pom.xml
+```
+
+- `with:` passe des paramètres à l'action : Java 21, dans la distribution Temurin (la même que dans les `Dockerfile`).
+- `cache: maven` garde le dossier `~/.m2` (les dépendances téléchargées) d'une exécution à l'autre. Sans lui, chaque exécution retéléchargerait Spring Boot, Spring Cloud, etc. Avec, les exécutions suivantes vont beaucoup plus vite.
+- `cache-dependency-path` lie le cache au `pom.xml` du service : s'il change (nouvelle dépendance), le cache est reconstruit.
+
+**Étape 3 : compiler et tester**
+
+```yaml
+      - name: Compiler, tester et empaqueter
+        run: ./mvnw -B verify
+```
+
+- `run:` exécute une **commande shell**, comme dans un terminal.
+- `verify` est une phase Maven qui enchaîne **compile → test → package**. Si un seul test échoue, la commande s'arrête avec une erreur et le job devient rouge ❌.
+- `-B` (*batch mode*) donne des logs propres, sans barres de progression, plus lisibles dans GitHub.
+
+> Les scripts `mvnw` doivent être **exécutables** pour la machine Linux. Sinon, `./mvnw` échoue avec « Permission denied » (Windows ne fait pas cette différence). Si un nouveau service est ajouté depuis Windows : `git update-index --chmod=+x <service>/mvnw`.
+
+**Étape 4 : rapports de tests, seulement en cas d'échec**
+
+```yaml
+      - name: Rapports de tests (en cas d'échec)
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: rapports-tests-${{ matrix.module }}
+          path: ${{ matrix.module }}/target/surefire-reports/
+```
+
+- `if: failure()` : cette étape ne s'exécute **que si une étape précédente a échoué**.
+- Elle envoie alors les rapports de tests (`target/surefire-reports/`) sous forme d'**artifact** : un fichier zip téléchargeable en bas de la page de l'exécution. La machine étant détruite à la fin, c'est le seul moyen de récupérer ces rapports.
+
+**Job `docker`**
+
+```yaml
+  docker:
+    name: Construction des images Docker
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v5
+
+      - name: Construire les 5 images (docker-compose.yml)
+        run: docker compose build
+```
+
+- `needs: build` : ce job **attend que les 5 jobs `build` réussissent**. Si un seul échoue, il ne démarre pas : inutile de construire des images d'un code cassé. Sans `needs`, tous les jobs tourneraient en même temps.
+- Les machines Ubuntu de GitHub ont **Docker déjà installé**. `docker compose build` lit `docker-compose.yml` et construit les 5 images avec les `Dockerfile`. Cela vérifie les `Dockerfile` même quand Docker ne peut pas tourner sur la machine de développement.
+- On fait seulement `build`, pas `up` : on vérifie que les images se construisent, sans lancer les conteneurs.
+
+### Ce qui se passe après un `git push`
+
+```
+git push
+   │
+   ▼
+GitHub voit .github/workflows/ci.yml + "on: push, main" → lance le workflow
+   │
+   ├─ machine 1 : configserver         ─┐
+   ├─ machine 2 : eurekaserver          │  en parallèle :
+   ├─ machine 3 : departement-service   ├─ checkout → Java 21 → ./mvnw verify
+   ├─ machine 4 : teacher-service       │
+   └─ machine 5 : getewayserver        ─┘
+   │
+   │  les 5 ✅ ?
+   ▼
+machine 6 : docker → checkout → docker compose build
+   │
+   ▼
+résultat global ✅ ou ❌ → affiché dans Actions, sur le commit et dans le badge du README
+```
+
+### Le badge
+
+```markdown
+[![CI](https://github.com/romaricawesso/school-spring-cloud/actions/workflows/ci.yml/badge.svg)](https://github.com/romaricawesso/school-spring-cloud/actions/workflows/ci.yml)
+```
+
+GitHub fournit automatiquement une image à l'adresse `.../workflows/ci.yml/badge.svg`. Elle est verte si la dernière exécution sur `main` a réussi, rouge sinon. Il n'y a rien d'autre à configurer.
+
+### Suivre une exécution
+
+1. Onglet **Actions** du dépôt → cliquer sur l'exécution (elle porte le message du commit).
+2. Cliquer sur un job, par exemple *Build & tests (departement-service)*, puis sur une étape pour voir ses logs. Exemple : `Tests run: 19, Failures: 0, Errors: 0`.
+3. Si un job est rouge ❌ : ouvrir l'étape en échec pour lire l'erreur. Les rapports de tests sont dans la section **Artifacts**, en bas de la page.
 
 ---
 
