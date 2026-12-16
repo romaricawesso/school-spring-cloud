@@ -550,6 +550,26 @@ java -jar target/getewayserver-0.0.1-SNAPSHOT.jar \
 
 ---
 
+## Tests
+
+```bash
+cd departement-service   # ou teacher-service
+./mvnw test
+```
+
+| Classe de test | Type | Ce qui est vérifié |
+|---|---|---|
+| `DepartementServiceImplTest` | unitaire (Mockito) | création, doublon de code (409), introuvable (404), modification, suppression |
+| `DepartementControllerTest` | `@WebMvcTest` | codes HTTP 201 / 400 / 404 / 409, erreurs de validation par champ, JSON mal formé |
+| `DepartementRepositoryTest` | `@DataJpaTest` (H2) | `findByDepCode` |
+| `TeacherServiceImplTest` | unitaire (Mockito) | création, doublon, réponse de repli quand departement-service est en panne, un seul appel par code de département dans les listes |
+| `DepartementServiceCallerTest` | unitaire | réponses de repli du circuit breaker : 404, service en panne, circuit ouvert, nom à `null` |
+| `TeacherControllerTest` | `@WebMvcTest` | codes HTTP 201 / 400 / 404 / 503, erreurs de validation par champ |
+
+Les tests unitaires ne démarrent ni Spring, ni base, ni Eureka : ils simulent les dépendances avec Mockito et s'exécutent en quelques millisecondes. Les tests `@WebMvcTest` et `@DataJpaTest` ne démarrent qu'une partie de Spring (la couche web, ou JPA). Tous sont lancés par la CI à chaque push.
+
+---
+
 ## Intégration continue (GitHub Actions)
 
 Le fichier `.github/workflows/ci.yml` est lancé par GitHub à chaque push sur `main`, à chaque pull request, ou à la main (onglet **Actions** → **CI** → **Run workflow**).
@@ -575,4 +595,4 @@ Le badge en haut du README montre l'état de la dernière exécution sur `main` 
 - [ ] Docker : `Dockerfile` par service + `docker-compose.yml` (images construites par la CI ; lancement complet à tester sur une machine avec Docker)
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
-- [ ] Tests unitaires et d'intégration
+- [x] Tests unitaires (services, controllers, repository, circuit breaker) : 41 tests
