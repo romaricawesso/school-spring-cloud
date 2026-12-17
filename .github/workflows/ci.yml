@@ -5,7 +5,7 @@
 #   1. compile et teste chacun des 5 services (job "build", en parallèle) ;
 #   2. si tout passe, construit les 5 images Docker, lance toute l'architecture
 #      avec docker compose et la teste de bout en bout (job "docker") :
-#      Config Server, Eureka, passerelle, OpenFeign, validation, tolérance aux pannes.
+#      Config Server, Eureka, passerelle, OpenFeign, validation, MySQL, tolérance aux pannes.
 #
 # Résultats : onglet "Actions" du dépôt GitHub.
 
@@ -74,7 +74,7 @@ jobs:
         run: docker compose build
 
       # --wait : attend que tous les conteneurs soient démarrés, et "healthy" pour
-      # ceux qui ont un healthcheck (configserver, eurekaserver, departement-service, teacher-service)
+      # ceux qui ont un healthcheck (mysql, configserver, eurekaserver, departement-service, teacher-service)
       - name: Lancer l'architecture (docker compose up)
         run: docker compose up -d --wait --wait-timeout 300
 
@@ -137,6 +137,24 @@ jobs:
 
           echo "--- Configuration lue dans le Config Server"
           check GET http://localhost:8080/api/teachers/author 200 "name"
+
+          echo "--- MySQL : les données de test sont dans les bases"
+          mysql_query() {
+            docker compose exec -T mysql mysql -uroot -proot -N -e "$1" 2>/dev/null
+          }
+          mysql_query "SELECT dep_code FROM departement_db.departement" | tee body.txt
+          grep -q "INFO" body.txt || { echo "ÉCHEC : INFO absent de departement_db"; exit 1; }
+          mysql_query "SELECT last_name FROM teacher_db.teacher" | tee body.txt
+          grep -q "Dupont" body.txt || { echo "ÉCHEC : Dupont absent de teacher_db"; exit 1; }
+
+          echo "--- MySQL : les 2 instances de departement-service partagent la même base"
+          # Créé via la passerelle (donc sur l'une des 2 instances)...
+          check POST http://localhost:8080/api/departements 201 "CHIM" '{"depName":"Chimie","depCode":"CHIM"}'
+          # ...puis lu sur CHAQUE instance, en direct (8082 et 8084)
+          check GET http://localhost:8082/api/departements/code/CHIM 200 "Chimie"
+          check GET http://localhost:8084/api/departements/code/CHIM 200 "Chimie"
+          mysql_query "SELECT dep_code FROM departement_db.departement" | tee body.txt
+          grep -q "CHIM" body.txt || { echo "ÉCHEC : CHIM absent de departement_db"; exit 1; }
 
       # On arrête une des 2 instances de departement-service : grâce au retry du
       # load balancer, teacher-service doit continuer à répondre sans erreur.

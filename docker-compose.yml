@@ -1,14 +1,15 @@
 # Lance toute l'architecture dans Docker :
 #   docker compose up --build        (1er lancement : compile les 5 images, quelques minutes)
-#   docker compose down              (arrête et supprime les conteneurs)
+#   docker compose down              (arrête et supprime les conteneurs, garde les données MySQL)
+#   docker compose down -v           (supprime aussi le volume : base MySQL vidée)
 #
 # Entre conteneurs, on ne parle pas à "localhost" mais au NOM du service
-# (configserver, eurekaserver...) : d'où les variables CONFIG_SERVER_URL et EUREKA_URL,
-# lues par les application.yaml (valeur par défaut = localhost hors Docker).
+# (configserver, eurekaserver, mysql...) : d'où les variables CONFIG_SERVER_URL,
+# EUREKA_URL et DB_HOST, lues par les application.yaml (valeur par défaut = localhost).
 #
-# Ordre de démarrage : configserver -> eurekaserver -> departement-service x2
-#                      -> teacher-service -> getewayserver
-# Chaque service attend que le précédent soit "healthy" (port ouvert).
+# Ordre de démarrage : mysql + configserver -> eurekaserver -> departement-service
+#                      -> departement-service-2 + teacher-service -> getewayserver
+# Chaque service attend que les précédents soient "healthy".
 
 x-healthcheck: &port-check
   interval: 10s
@@ -20,7 +21,33 @@ x-client-env: &client-env
   CONFIG_SERVER_URL: http://configserver:8888
   EUREKA_URL: http://eurekaserver:8761/eureka
 
+# Base MySQL au lieu de H2 (profil "mysql" des application.yaml)
+x-mysql-env: &mysql-env
+  SPRING_PROFILES_ACTIVE: mysql
+  DB_HOST: mysql
+  DB_USERNAME: root
+  DB_PASSWORD: root    # mot de passe de démonstration, à ne pas utiliser en production
+
 services:
+
+  # Un seul serveur MySQL, une base par service : departement_db et teacher_db
+  # (créées automatiquement au 1er démarrage). Les 2 instances de
+  # departement-service partagent departement_db : mêmes données des deux côtés.
+  mysql:
+    image: mysql:8.4   # image officielle, téléchargée automatiquement (docker pull)
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    ports:
+      - "3306:3306"    # accessible depuis la machine (DBeaver, MySQL Workbench...)
+    volumes:
+      - mysql-data:/var/lib/mysql   # les données survivent à "docker compose down"
+    healthcheck:
+      # connexion TCP réelle : réussit seulement quand MySQL accepte les clients
+      test: ["CMD", "mysql", "-h", "127.0.0.1", "-uroot", "-proot", "-e", "SELECT 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
 
   configserver:
     build: ./configserver
@@ -47,24 +74,27 @@ services:
     ports:
       - "8082:8082"
     environment:
-      <<: *client-env
+      <<: [*client-env, *mysql-env]
     depends_on:
       eurekaserver:
+        condition: service_healthy
+      mysql:
         condition: service_healthy
     healthcheck:
       <<: *port-check
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8082"]
 
-  # 2e instance de departement-service (même image) : montre le load balancing
-  # et la tolérance aux pannes (docker compose stop departement-service-2)
+  # 2e instance de departement-service (même image, même base) : montre le load
+  # balancing et la tolérance aux pannes (docker compose stop departement-service-2).
+  # Elle démarre après la 1re, qui a déjà créé les tables et les données de test.
   departement-service-2:
     build: ./departement-service
     ports:
       - "8084:8082"     # accessible en direct sur 8084 depuis la machine
     environment:
-      <<: *client-env
+      <<: [*client-env, *mysql-env]
     depends_on:
-      eurekaserver:
+      departement-service:
         condition: service_healthy
 
   teacher-service:
@@ -72,9 +102,11 @@ services:
     ports:
       - "8083:8083"
     environment:
-      <<: *client-env
+      <<: [*client-env, *mysql-env]
     depends_on:
       departement-service:
+        condition: service_healthy
+      mysql:
         condition: service_healthy
     healthcheck:
       <<: *port-check
@@ -89,3 +121,6 @@ services:
     depends_on:
       teacher-service:
         condition: service_healthy
+
+volumes:
+  mysql-data:

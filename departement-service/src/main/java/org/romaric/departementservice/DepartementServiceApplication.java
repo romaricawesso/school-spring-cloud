@@ -19,6 +19,11 @@ public class DepartementServiceApplication {
     @Bean
     CommandLineRunner start(DepartementRepository departementRepository) {
         return args -> {
+            // Base persistante (MySQL) : on n'insère les données de test qu'une seule fois,
+            // sinon elles seraient dupliquées à chaque redémarrage
+            if (departementRepository.count() > 0) {
+                return;
+            }
             List.of(
                     Departement.builder().depName("Informatique").depCode("INFO").build(),
                     Departement.builder().depName("Mathematiques").depCode("MATH").build(),

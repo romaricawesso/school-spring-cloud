@@ -21,6 +21,11 @@ public class TeacherServiceApplication {
     @Bean
     CommandLineRunner start(TeacherRepository teacherRepository) {
         return args -> {
+            // Base persistante (MySQL) : on n'insère les données de test qu'une seule fois,
+            // sinon elles seraient dupliquées à chaque redémarrage
+            if (teacherRepository.count() > 0) {
+                return;
+            }
             List.of(
                     Teacher.builder().firstName("Jean").lastName("Dupont").depCode("INFO").build(),
                     Teacher.builder().firstName("Marie").lastName("Curie").depCode("PHY").build(),

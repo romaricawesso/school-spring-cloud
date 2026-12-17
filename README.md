@@ -80,6 +80,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | Resilience4j | circuit breaker sur les appels teacher-service → departement-service |
 | Spring Data JPA | accès aux données |
 | H2 | base de données en mémoire |
+| MySQL | base persistante, dans Docker (profil `mysql`) |
 | Lombok | réduction du code (getters, builders…) |
 | Maven | build (wrapper `mvnw` inclus dans chaque service) |
 
@@ -94,6 +95,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | departement-service | 8082 (2ᵉ instance : 8089) |
 | teacher-service | 8083 |
 | configserver | 8888 |
+| mysql (Docker uniquement) | 3306 |
 
 ---
 
@@ -161,24 +163,41 @@ Au démarrage, un `CommandLineRunner` insère des données de test :
 
 > Docker n'est pas installé sur la machine de développement (Windows Server dans une machine virtuelle, sans virtualisation imbriquée). Ces fichiers sont testés **par la CI** : à chaque push, GitHub lance `docker compose up` et vérifie toute l'architecture (voir *Intégration continue*). Pour les lancer soi-même, il faut une machine avec Docker Desktop (Windows 10/11, macOS) ou Docker Engine (Linux).
 
-Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance tout dans le bon ordre : configserver → eurekaserver → departement-service ×2 → teacher-service → getewayserver.
+Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance tout dans le bon ordre : mysql + configserver → eurekaserver → departement-service → departement-service-2 + teacher-service → getewayserver.
 
 ```bash
 docker compose up --build     # 1er lancement : quelques minutes (compilation des 5 images)
 docker compose ps             # état des conteneurs
 docker compose logs -f teacher-service
 docker compose stop departement-service-2   # test de tolérance aux pannes
-docker compose down           # tout arrêter
+docker compose down           # tout arrêter (les données MySQL sont gardées)
+docker compose down -v        # tout arrêter ET vider la base MySQL
 ```
 
 Les liens restent les mêmes : `http://localhost:8080/api/...` (passerelle), `http://localhost:8761` (Eureka), `http://localhost:8888` (Config Server). La 2ᵉ instance de departement-service est sur `http://localhost:8084`.
 
-Dans Docker, un conteneur ne peut pas joindre les autres par `localhost`, mais par le **nom du service**. Les `application.yaml` lisent donc deux variables, fixées par `docker-compose.yml` :
+#### Base de données MySQL
+
+Dans Docker, departement-service et teacher-service utilisent **MySQL** au lieu de H2 : les données sont **persistantes**. Elles survivent à un redémarrage, et sont stockées dans le volume Docker `mysql-data`.
+
+- **Un seul serveur MySQL** (image officielle `mysql:8.4`, téléchargée automatiquement), avec **une base par service** : `departement_db` et `teacher_db`, créées au premier démarrage.
+- Les **2 instances de departement-service partagent `departement_db`** : un département créé sur l'une est visible sur l'autre (avec H2, chaque instance a sa propre base en mémoire).
+- C'est le **profil `mysql`** des `application.yaml` qui remplace H2. `docker-compose.yml` l'active avec `SPRING_PROFILES_ACTIVE=mysql`. Sans ce profil (IntelliJ, `java -jar`), les services gardent H2.
+- Les données de test ne sont insérées que si la table est vide, pour ne pas les dupliquer à chaque redémarrage.
+- MySQL est accessible depuis la machine sur `localhost:3306` (utilisateur `root`, mot de passe `root` : valeurs de démonstration), par exemple avec DBeaver ou MySQL Workbench, ou en ligne de commande :
+
+```bash
+docker compose exec mysql mysql -uroot -proot -e "SELECT * FROM departement_db.departement"
+```
+
+Dans Docker, un conteneur ne peut pas joindre les autres par `localhost`, mais par le **nom du service**. Les `application.yaml` lisent donc des variables, fixées par `docker-compose.yml` :
 
 | Variable | Dans Docker | Valeur par défaut (hors Docker) |
 |---|---|---|
 | `CONFIG_SERVER_URL` | `http://configserver:8888` | `http://localhost:8888` |
 | `EUREKA_URL` | `http://eurekaserver:8761/eureka` | `http://localhost:8761/eureka` |
+| `DB_HOST` (profil `mysql`) | `mysql` | `localhost` |
+| `DB_USERNAME` / `DB_PASSWORD` | `root` / `root` | `root` / `root` |
 
 Le Config Server lit `config-repo` sur GitHub : le conteneur a besoin d'Internet.
 
@@ -748,6 +767,8 @@ check POST http://localhost:8080/api/departements           400 "errors" '{}'
 | Passerelle → teacher-service → departement-service (OpenFeign) | `GET :8080/api/teachers/1/departement` | 200 avec `Informatique` |
 | Validation des DTO | `POST :8080/api/departements` avec `{}` | 400 avec `errors` |
 | Configuration du Config Server | `GET :8080/api/teachers/author` | 200 |
+| Données dans MySQL | `docker compose exec mysql mysql ...` | `INFO` dans `departement_db`, `Dupont` dans `teacher_db` |
+| Base partagée par les 2 instances | `POST` CHIM via la passerelle, puis `GET :8082` et `GET :8084` | 201, puis 200 sur les deux instances |
 | Tolérance aux pannes | 20 × `GET :8080/api/teachers/1/departement` après l'arrêt d'une instance | 0 erreur |
 
 ### Ce qui se passe après un `git push`
@@ -796,6 +817,7 @@ GitHub fournit automatiquement une image à l'adresse `.../workflows/ci.yml/badg
 - [x] Config Server (configuration centralisée dans le dépôt GitHub config-repo, profils qa / prod)
 - [x] Circuit breaker (Resilience4j) avec réponse de repli
 - [x] Docker : `Dockerfile` par service + `docker-compose.yml`, testés de bout en bout par la CI
+- [x] MySQL dans Docker (profil `mysql`, base partagée par les instances, données persistantes)
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
 - [x] Tests unitaires (services, controllers, repository, circuit breaker) : 41 tests

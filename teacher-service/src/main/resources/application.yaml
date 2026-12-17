@@ -104,3 +104,26 @@ build:
 author:
   name: "romaric musk"
   email: "awessoromaric@gmail.com"
+
+---
+# =============================================================================
+#  PROFIL mysql : base MySQL persistante à la place de H2
+#  Activé par docker-compose (SPRING_PROFILES_ACTIVE=mysql, DB_HOST=mysql).
+#  Hors Docker : --spring.profiles.active=mysql avec un MySQL sur localhost:3306.
+#  Sans ce profil, le service garde sa base H2 en mémoire.
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: mysql
+
+  datasource:
+    # createDatabaseIfNotExist : la base teacher_db est créée au 1er démarrage
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/teacher_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  h2:
+    console:
+      enabled: false   # la console H2 ne sert à rien avec MySQL
