@@ -17,6 +17,8 @@
 # Refresh à chaud (Spring Cloud Bus + RabbitMQ) : après un push dans config-repo,
 #   curl -X POST http://localhost:8888/actuator/busrefresh
 # -> les 5 instances relisent leur configuration, sans redémarrage.
+# Automatique avec Config Monitor : webhook GitHub -> POST http://<config-server>:8888/monitor
+# -> refresh des seuls services dont le fichier a changé.
 #
 # Ordre de démarrage : mysql + rabbitmq -> configserver -> eurekaserver -> departement-service
 #   -> departement-service-2/-3 + teacher-service -> teacher-service-2 + getewayserver
@@ -103,6 +105,8 @@ services:
     # Lit la configuration sur GitHub (romaricawesso/config-repo) : il faut Internet
     environment:
       <<: *bus-env      # expose POST /actuator/busrefresh
+      # Config Monitor : secret partagé avec le webhook GitHub (POST /monitor)
+      MONITOR_WEBHOOK_SECRET: monitor-demo-secret   # valeur de démonstration
     depends_on:
       rabbitmq:
         condition: service_healthy

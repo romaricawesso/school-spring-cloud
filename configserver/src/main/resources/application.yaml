@@ -21,6 +21,16 @@ spring:
           # username: romaricawesso
           # password: ${GITHUB_TOKEN}
 
+        # --- Config Monitor (spring-cloud-config-monitor) -------------------------
+        # Webhook GitHub de config-repo -> POST http://<config-server>:8888/monitor
+        # Le monitor lit les fichiers modifiés (teacher-service.yaml -> teacher-service)
+        # et publie le refresh sur le Bus pour CES services seulement.
+        # GitHub signe chaque webhook (en-tête X-Hub-Signature-256, HMAC-SHA256) avec
+        # ce secret : sans la bonne signature, le monitor répond 403.
+        monitor:
+          github:
+            webhook-secret: ${MONITOR_WEBHOOK_SECRET:}   # fixé par docker-compose ; même valeur dans le webhook GitHub
+
     # --- Spring Cloud Bus (refresh à chaud) -------------------------------------
     # Après un push dans config-repo : POST http://localhost:8888/actuator/busrefresh
     # -> message publié dans RabbitMQ -> TOUTES les instances des services relisent

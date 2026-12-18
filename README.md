@@ -82,6 +82,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | H2 | base de données en mémoire |
 | MySQL | base persistante, dans Docker (profil `mysql`) |
 | Spring Cloud Bus + RabbitMQ | refresh à chaud de la configuration sur toutes les instances, dans Docker |
+| Spring Cloud Config Monitor | endpoint `/monitor` : refresh automatique sur webhook GitHub, seulement pour les services modifiés |
 | Lombok | réduction du code (getters, builders…) |
 | Maven | build (wrapper `mvnw` inclus dans chaque service) |
 
@@ -623,7 +624,45 @@ Ce qu'il a fallu mettre en place :
   curl -X POST http://localhost:8888/actuator/busenv -H "Content-Type: application/json"        -d '{"name":"author.name","value":"Nouvel auteur"}'
   ```
 - Hors Docker (IntelliJ), le Bus est désactivé, car aucun RabbitMQ ne tourne sur la machine de développement. Pour l'activer, il faut un RabbitMQ sur `localhost:5672` et la variable `BUS_ENABLED=true` sur chaque service.
-- Le refresh automatique à chaque `git push` (webhook GitHub vers `/monitor`) demanderait une adresse publique pour le Config Server : l'appel à `busrefresh` reste manuel.
+- Pour un refresh **automatique** à chaque `git push`, voir *Config Monitor* ci-dessous.
+
+#### Refresh automatique à chaque `git push` (Spring Cloud Config Monitor)
+
+Avec **Config Monitor**, on n'a même plus besoin d'appeler `busrefresh` : GitHub prévient le Config Server à chaque `git push` dans `config-repo`.
+
+```
+git push (config-repo)
+      │  webhook GitHub : POST /monitor  (fichiers modifiés + signature HMAC)
+      ▼
+┌──────────────┐   « teacher-service.yaml modifié »   ┌──────────┐
+│ configserver │ ───────────────────────────────────► │ RabbitMQ │ ──► teacher-service ×2 seulement
+│   /monitor   │   refresh destiné à teacher-service  └──────────┘     (departement-service ne bouge pas)
+└──────────────┘
+```
+
+- **Dépendance** : `spring-cloud-config-monitor` dans le Config Server. Elle ajoute l'endpoint `POST /monitor` (endpoint MVC, pas Actuator).
+- **Refresh ciblé** : le monitor déduit les services concernés du **nom des fichiers modifiés** (`teacher-service.yaml` → `teacher-service`, `departement-service-qa.yaml` → `departement-service`), puis publie le refresh sur le Bus **pour ces services seulement**. `busrefresh`, lui, recharge tout le monde.
+- **Sécurité** : GitHub signe chaque webhook avec un **secret partagé** (en-tête `X-Hub-Signature-256`, HMAC-SHA256 du corps). Le monitor vérifie la signature et répond **403** si elle est fausse. Le secret se règle avec `spring.cloud.config.server.monitor.github.webhook-secret`, qui vaut `MONITOR_WEBHOOK_SECRET` dans Docker (`monitor-demo-secret`, valeur de démonstration).
+
+Brancher le vrai webhook sur GitHub (dépôt `config-repo` → **Settings → Webhooks → Add webhook**) :
+
+| Champ | Valeur |
+|---|---|
+| Payload URL | `https://<adresse publique du config server>/monitor` |
+| Content type | `application/json` |
+| Secret | la valeur de `MONITOR_WEBHOOK_SECRET` |
+| Événements | *Just the push event* |
+
+> GitHub doit pouvoir **joindre** le Config Server depuis Internet. Notre VM n'a pas d'adresse publique : il faudrait déployer le Config Server, ou ouvrir un tunnel (ngrok, smee.io) sur une machine qui fait tourner Docker. La CI vérifie donc le monitor en **jouant le rôle de GitHub** : elle envoie le même webhook, signé avec `openssl`.
+
+Tester à la main (Docker lancé) :
+
+```bash
+BODY='{"commits":[{"modified":["teacher-service.yaml"]}]}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac monitor-demo-secret | sed 's/^.* //')
+curl -X POST http://localhost:8888/monitor -H "Content-Type: application/json"      -H "X-Github-Event: push" -H "X-Hub-Signature-256: sha256=$SIG" -d "$BODY"
+# réponse : ["teacher-service","teacher"]  -> les instances de teacher-service se rechargent
+```
 
 ### Fichiers d'exemple
 
@@ -826,6 +865,7 @@ Ses étapes, dans l'ordre :
 | Tester les services | fonction `check` (voir ci-dessous) | appels de bout en bout, comme un vrai client |
 | Tester la répartition de charge | 30 appels via la passerelle, puis métrique Actuator `http.server.requests` de chaque instance | **chaque instance** de departement-service (3) et de teacher-service (2) doit avoir reçu une partie des appels |
 | Tester le refresh à chaud | `POST :8888/actuator/busenv`, puis `POST :8888/actuator/busrefresh` | **un seul appel** sur le Config Server : le message traverse RabbitMQ et les **5 instances** doivent l'appliquer |
+| Tester Config Monitor | `POST :8888/monitor` signé avec `openssl` (HMAC-SHA256), comme GitHub | refresh **ciblé** : seules les instances de teacher-service se rechargent ; mauvaise signature → 403 |
 | Tester la tolérance aux pannes | `docker compose stop departement-service-2 teacher-service-2`, puis 20 appels | grâce au retry du load balancer, les **20 appels doivent réussir** malgré les instances arrêtées |
 | Logs des conteneurs | `docker compose logs` (si `failure()`) | en cas d'échec, les logs des 11 conteneurs s'affichent dans l'exécution |
 | Tout arrêter | `docker compose down` (si `always()`) | toujours exécutée, même après un échec |
@@ -850,6 +890,7 @@ check POST http://localhost:8080/api/departements           400 "errors" '{}'
 | Base partagée par les instances | `POST` CHIM via la passerelle, puis `GET :8082`, `:8084` et `:8085` ; `GET :8083` et `:8086` pour teacher-service | 201, puis 200 sur chaque instance |
 | Répartition de charge | 30 × `GET :8080/api/departements`, puis 30 × `GET :8080/api/teachers` | chaque instance a reçu au moins une requête |
 | Refresh à chaud (Spring Cloud Bus) | `POST :8888/actuator/busenv` (author.name = `Bus CI`), puis `POST :8888/actuator/busrefresh` | les 5 instances renvoient `Bus CI` sur `/author`, et chacune écrit « Received remote refresh request » dans ses logs |
+| Config Monitor | `POST :8888/monitor` (webhook GitHub simulé : `teacher-service.yaml` modifié), mauvaise signature puis bonne signature | 403, puis 200 : les 2 instances de teacher-service se rechargent, les 3 de departement-service non |
 | Tolérance aux pannes | 20 × `GET :8080/api/teachers/1/departement` après l'arrêt d'une instance de chaque service | 0 erreur |
 
 ### Ce qui se passe après un `git push`
@@ -901,6 +942,7 @@ GitHub fournit automatiquement une image à l'adresse `.../workflows/ci.yml/badg
 - [x] MySQL dans Docker (profil `mysql`, base partagée par les instances, données persistantes)
 - [x] Load balancing et scalabilité : 3 instances de departement-service, 2 de teacher-service, répartition vérifiée par la CI
 - [x] Refresh à chaud de la configuration avec Spring Cloud Bus + RabbitMQ (`/actuator/busrefresh`), vérifié par la CI
+- [x] Config Monitor : webhook GitHub signé (HMAC-SHA256) vers `/monitor`, refresh ciblé des seuls services modifiés, vérifié par la CI
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
 - [x] Tests unitaires (services, controllers, repository, circuit breaker) : 41 tests

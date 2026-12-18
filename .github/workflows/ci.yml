@@ -6,7 +6,8 @@
 #   2. si tout passe, construit les 5 images Docker, lance toute l'architecture
 #      avec docker compose et la teste de bout en bout (job "docker") :
 #      Config Server, Eureka, passerelle, OpenFeign, validation, MySQL,
-#      répartition de charge, refresh à chaud (Spring Cloud Bus), tolérance aux pannes.
+#      répartition de charge, refresh à chaud (Spring Cloud Bus + Config Monitor),
+#      tolérance aux pannes.
 #
 # Résultats : onglet "Actions" du dépôt GitHub.
 
@@ -238,6 +239,53 @@ jobs:
             done
             [ "$ok" = 1 ] && echo "OK    $service a reçu l'ordre de refresh" \
                           || { echo "ÉCHEC : $service n'a pas reçu l'ordre de refresh"; exit 1; }
+          done
+
+      # Config Monitor : on joue le rôle de GitHub en envoyant le webhook d'un push qui
+      # modifie teacher-service.yaml, signé comme GitHub le fait (HMAC-SHA256 du corps).
+      # Seules les 2 instances de teacher-service doivent se recharger.
+      - name: Tester Config Monitor (webhook GitHub -> /monitor)
+        run: |
+          SECRET=monitor-demo-secret   # même valeur que MONITOR_WEBHOOK_SECRET (docker-compose.yml)
+          # webhook <corps JSON> <secret> : POST /monitor signé ; affiche le code HTTP
+          webhook() {
+            sig=$(printf '%s' "$1" | openssl dgst -sha256 -hmac "$2" | sed 's/^.* //')
+            curl -s -o monitor.txt -w "%{http_code}" -X POST http://localhost:8888/monitor \
+                 -H "Content-Type: application/json" -H "X-Github-Event: push" \
+                 -H "X-Hub-Signature-256: sha256=$sig" -d "$1" || true
+          }
+          # refreshs <service> : nombre de refresh reçus par ce conteneur depuis son démarrage
+          refreshs() {
+            docker compose logs --no-color "$1" > service.log 2>&1 || true
+            grep -c "Received remote refresh request" service.log || true
+          }
+          PUSH='{"commits":[{"modified":["teacher-service.yaml"]}]}'
+          TEACHERS="teacher-service teacher-service-2"
+          DEPARTEMENTS="departement-service departement-service-2 departement-service-3"
+
+          echo "--- 1. Mauvaise signature : webhook refusé"
+          code=$(webhook "$PUSH" mauvais-secret)
+          echo "POST /monitor (mauvais secret) -> HTTP $code"
+          [ "$code" = "403" ] || { echo "ÉCHEC : attendu 403"; exit 1; }
+
+          echo "--- 2. Push qui modifie teacher-service.yaml"
+          declare -A avant
+          for s in $TEACHERS $DEPARTEMENTS; do avant[$s]=$(refreshs "$s"); done
+          code=$(webhook "$PUSH" "$SECRET")
+          echo "POST /monitor -> HTTP $code, services concernés : $(cat monitor.txt)"
+          [ "$code" = "200" ] && grep -q "teacher-service" monitor.txt || { echo "ÉCHEC : webhook non accepté"; exit 1; }
+
+          for s in $TEACHERS; do        # les instances de teacher-service se rechargent...
+            ok=0
+            for i in $(seq 1 15); do
+              [ "$(refreshs "$s")" -gt "${avant[$s]}" ] && { ok=1; break; }
+              sleep 2
+            done
+            [ "$ok" = 1 ] && echo "OK    $s s'est rechargé" || { echo "ÉCHEC : $s ne s'est pas rechargé"; exit 1; }
+          done
+          for s in $DEPARTEMENTS; do    # ...celles de departement-service NON (fichier non modifié)
+            [ "$(refreshs "$s")" -eq "${avant[$s]}" ] && echo "OK    $s n'a pas bougé" \
+                                                      || { echo "ÉCHEC : $s s'est rechargé alors que sa config n'a pas changé"; exit 1; }
           done
 
       # On arrête une instance de chaque service : grâce au retry du load balancer
