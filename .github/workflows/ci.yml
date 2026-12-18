@@ -51,8 +51,11 @@ jobs:
           cache: maven                                      # garde ~/.m2 entre deux exécutions
           cache-dependency-path: ${{ matrix.module }}/pom.xml
 
+      # Maven Central limite le nombre de téléchargements (HTTP 429 "Too Many Requests"),
+      # surtout quand le cache est vide (après un changement de pom.xml) : on réessaie
+      # jusqu'à 10 fois au lieu de 3, avec une attente croissante (5 s, 10 s, 15 s...).
       - name: Compiler, tester et empaqueter
-        run: ./mvnw -B verify
+        run: ./mvnw -B verify -Daether.transport.http.retryHandler.count=10
 
       - name: Rapports de tests (en cas d'échec)
         if: failure()
