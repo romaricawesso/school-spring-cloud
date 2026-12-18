@@ -5,7 +5,8 @@
 #   1. compile et teste chacun des 5 services (job "build", en parallèle) ;
 #   2. si tout passe, construit les 5 images Docker, lance toute l'architecture
 #      avec docker compose et la teste de bout en bout (job "docker") :
-#      Config Server, Eureka, passerelle, OpenFeign, validation, MySQL, tolérance aux pannes.
+#      Config Server, Eureka, passerelle, OpenFeign, validation, MySQL,
+#      répartition de charge entre les instances, tolérance aux pannes.
 #
 # Résultats : onglet "Actions" du dépôt GitHub.
 
@@ -85,11 +86,18 @@ jobs:
           # GitHub lance les scripts avec "bash -e -o pipefail" : la 1re commande en échec
           # arrête tout. Tant que les services démarrent, curl échoue (connexion refusée) :
           # "|| true" évite d'arrêter la boucle.
+          instances() {   # nombre d'instances d'un service enregistrées dans Eureka
+            curl -s -H "Accept: application/json" "http://localhost:8761/eureka/apps/$1" | grep -o "\"instanceId\"" | wc -l || true
+          }
           for i in $(seq 1 60); do
-            nb=$(curl -s -H "Accept: application/json" http://localhost:8761/eureka/apps/DEPARTEMENT-SERVICE | grep -o "\"instanceId\"" | wc -l || true)
+            dep=$(instances DEPARTEMENT-SERVICE)
+            tea=$(instances TEACHER-SERVICE)
             code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement || true)
-            echo "essai $i : instances departement-service = $nb, passerelle -> HTTP $code"
-            if [ "$nb" -eq 2 ] && [ "$code" = "200" ]; then
+            echo "essai $i : departement-service = $dep/3, teacher-service = $tea/2, passerelle -> HTTP $code"
+            if [ "$dep" -eq 3 ] && [ "$tea" -eq 2 ] && [ "$code" = "200" ]; then
+              # Eureka connaît toutes les instances ; on laisse 15 s à la passerelle et à
+              # teacher-service pour relire le registre (5 s) et vider leur cache (5 s)
+              sleep 15
               echo "Architecture prête"
               exit 0
             fi
@@ -147,20 +155,54 @@ jobs:
           mysql_query "SELECT last_name FROM teacher_db.teacher" | tee body.txt
           grep -q "Dupont" body.txt || { echo "ÉCHEC : Dupont absent de teacher_db"; exit 1; }
 
-          echo "--- MySQL : les 2 instances de departement-service partagent la même base"
-          # Créé via la passerelle (donc sur l'une des 2 instances)...
+          echo "--- MySQL : toutes les instances partagent la même base"
+          # Créé via la passerelle (donc sur l'une des 3 instances)...
           check POST http://localhost:8080/api/departements 201 "CHIM" '{"depName":"Chimie","depCode":"CHIM"}'
-          # ...puis lu sur CHAQUE instance, en direct (8082 et 8084)
+          # ...puis lu sur CHAQUE instance, en direct (8082, 8084 et 8085)
           check GET http://localhost:8082/api/departements/code/CHIM 200 "Chimie"
           check GET http://localhost:8084/api/departements/code/CHIM 200 "Chimie"
+          check GET http://localhost:8085/api/departements/code/CHIM 200 "Chimie"
           mysql_query "SELECT dep_code FROM departement_db.departement" | tee body.txt
           grep -q "CHIM" body.txt || { echo "ÉCHEC : CHIM absent de departement_db"; exit 1; }
+          # Les 2 instances de teacher-service lisent la même teacher_db
+          check GET http://localhost:8083/api/teachers/1 200 "Dupont"
+          check GET http://localhost:8086/api/teachers/1 200 "Dupont"
 
-      # On arrête une des 2 instances de departement-service : grâce au retry du
-      # load balancer, teacher-service doit continuer à répondre sans erreur.
+      # 30 appels via la passerelle : CHAQUE instance doit en recevoir une partie.
+      # On compte les requêtes reçues par chaque instance avec Actuator
+      # (métrique http.server.requests), avant et après les appels.
+      - name: Tester la répartition de charge (load balancing)
+        run: |
+          # requetes <port de l'instance> <uri> : nombre de requêtes déjà reçues sur cette uri
+          requetes() {
+            n=$(curl -s -G "http://localhost:$1/actuator/metrics/http.server.requests" \
+                  --data-urlencode "tag=uri:$2" | grep -o '"COUNT","value":[0-9]*' | grep -o '[0-9]*$' || true)
+            echo "${n:-0}"
+          }
+          # repartition <uri> <port1> <port2> ... : 30 appels via la passerelle, puis bilan par instance
+          repartition() {
+            uri=$1; shift
+            declare -A avant
+            for port in "$@"; do avant[$port]=$(requetes "$port" "$uri"); done
+            for i in $(seq 1 30); do
+              curl -s -o /dev/null "http://localhost:8080$uri" || true
+            done
+            for port in "$@"; do
+              recu=$(( $(requetes "$port" "$uri") - ${avant[$port]} ))
+              echo "instance :$port -> $recu requête(s) sur 30"
+              [ "$recu" -gt 0 ] || { echo "ÉCHEC : l'instance :$port n'a reçu aucune requête"; exit 1; }
+            done
+          }
+          echo "--- departement-service (3 instances)"
+          repartition /api/departements 8082 8084 8085
+          echo "--- teacher-service (2 instances)"
+          repartition /api/teachers 8083 8086
+
+      # On arrête une instance de chaque service : grâce au retry du load balancer
+      # (passerelle et OpenFeign), les appels doivent continuer à réussir sans erreur.
       - name: Tester la tolérance aux pannes
         run: |
-          docker compose stop departement-service-2
+          docker compose stop departement-service-2 teacher-service-2
           erreurs=0
           for i in $(seq 1 20); do
             code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/teachers/1/departement || true)

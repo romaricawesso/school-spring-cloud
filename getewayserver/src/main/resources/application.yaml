@@ -17,6 +17,11 @@ spring:
     gateway:
       server:
         webflux:
+          # Une instance arrêtée ne répond plus : on abandonne la connexion au bout de
+          # 2 s (défaut 45 s), puis le filtre Retry essaie une autre instance
+          httpclient:
+            connect-timeout: 2000
+
           # Routes explicites : lb:// = résolution via Eureka + répartition de charge
           routes:
             - id: departement-service

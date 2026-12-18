@@ -7,8 +7,15 @@
 # (configserver, eurekaserver, mysql...) : d'où les variables CONFIG_SERVER_URL,
 # EUREKA_URL et DB_HOST, lues par les application.yaml (valeur par défaut = localhost).
 #
+# Load balancing et scalabilité : plusieurs instances des services métier.
+#   departement-service : 3 instances (ports 8082, 8084, 8085)
+#   teacher-service     : 2 instances (ports 8083, 8086)
+# Toutes s'enregistrent dans Eureka sous le même nom ; la passerelle (lb://) et
+# OpenFeign répartissent les appels entre elles (round robin). Les instances d'un
+# même service partagent la même base MySQL : elles sont interchangeables.
+#
 # Ordre de démarrage : mysql + configserver -> eurekaserver -> departement-service
-#                      -> departement-service-2 + teacher-service -> getewayserver
+#   -> departement-service-2/-3 + teacher-service -> teacher-service-2 + getewayserver
 # Chaque service attend que les précédents soient "healthy".
 
 x-healthcheck: &port-check
@@ -28,11 +35,28 @@ x-mysql-env: &mysql-env
   DB_USERNAME: root
   DB_PASSWORD: root    # mot de passe de démonstration, à ne pas utiliser en production
 
+# Modèle commun à toutes les instances de departement-service
+x-departement-service: &departement-service
+  build: ./departement-service
+  environment:
+    <<: [*client-env, *mysql-env]
+  healthcheck:
+    <<: *port-check
+    test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8082"]
+
+# Modèle commun à toutes les instances de teacher-service
+x-teacher-service: &teacher-service
+  build: ./teacher-service
+  environment:
+    <<: [*client-env, *mysql-env]
+  healthcheck:
+    <<: *port-check
+    test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8083"]
+
 services:
 
   # Un seul serveur MySQL, une base par service : departement_db et teacher_db
-  # (créées automatiquement au 1er démarrage). Les 2 instances de
-  # departement-service partagent departement_db : mêmes données des deux côtés.
+  # (créées automatiquement au 1er démarrage), partagées par toutes les instances.
   mysql:
     image: mysql:8.4   # image officielle, téléchargée automatiquement (docker pull)
     environment:
@@ -69,53 +93,60 @@ services:
       <<: *port-check
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8761"]
 
+  # --- departement-service : 3 instances -------------------------------------
+  # La 1re démarre seule : elle crée les tables et les données de test.
+  # Les suivantes démarrent ensuite (pas de doublons, pas de conflit de création).
   departement-service:
-    build: ./departement-service
+    <<: *departement-service
     ports:
       - "8082:8082"
-    environment:
-      <<: [*client-env, *mysql-env]
     depends_on:
       eurekaserver:
         condition: service_healthy
       mysql:
         condition: service_healthy
-    healthcheck:
-      <<: *port-check
-      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8082"]
 
-  # 2e instance de departement-service (même image, même base) : montre le load
-  # balancing et la tolérance aux pannes (docker compose stop departement-service-2).
-  # Elle démarre après la 1re, qui a déjà créé les tables et les données de test.
   departement-service-2:
-    build: ./departement-service
+    <<: *departement-service
     ports:
-      - "8084:8082"     # accessible en direct sur 8084 depuis la machine
-    environment:
-      <<: [*client-env, *mysql-env]
+      - "8084:8082"     # même port DANS le conteneur, port différent sur la machine
     depends_on:
       departement-service:
         condition: service_healthy
 
+  departement-service-3:
+    <<: *departement-service
+    ports:
+      - "8085:8082"
+    depends_on:
+      departement-service:
+        condition: service_healthy
+
+  # --- teacher-service : 2 instances -----------------------------------------
   teacher-service:
-    build: ./teacher-service
+    <<: *teacher-service
     ports:
       - "8083:8083"
-    environment:
-      <<: [*client-env, *mysql-env]
     depends_on:
       departement-service:
         condition: service_healthy
       mysql:
         condition: service_healthy
-    healthcheck:
-      <<: *port-check
-      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8083"]
 
+  teacher-service-2:
+    <<: *teacher-service
+    ports:
+      - "8086:8083"
+    depends_on:
+      teacher-service:
+        condition: service_healthy
+
+  # Point d'entrée unique : une seule instance (pour la multiplier, il faudrait
+  # un répartiteur devant, ex. nginx, car les clients n'appellent qu'un seul port)
   getewayserver:
     build: ./getewayserver
     ports:
-      - "8080:8080"     # point d'entrée unique : http://localhost:8080/api/...
+      - "8080:8080"     # http://localhost:8080/api/...
     environment:
       <<: *client-env
     depends_on:

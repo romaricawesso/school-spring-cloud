@@ -92,8 +92,8 @@ client/          → client OpenFeign (teacher-service uniquement)
 |---|---|
 | getewayserver | **8080** |
 | eurekaserver | 8761 |
-| departement-service | 8082 (2ᵉ instance : 8089) |
-| teacher-service | 8083 |
+| departement-service | 8082 (2ᵉ instance en local : 8089 ; dans Docker : 8084 et 8085) |
+| teacher-service | 8083 (dans Docker, 2ᵉ instance : 8086) |
 | configserver | 8888 |
 | mysql (Docker uniquement) | 3306 |
 
@@ -163,7 +163,7 @@ Au démarrage, un `CommandLineRunner` insère des données de test :
 
 > Docker n'est pas installé sur la machine de développement (Windows Server dans une machine virtuelle, sans virtualisation imbriquée). Ces fichiers sont testés **par la CI** : à chaque push, GitHub lance `docker compose up` et vérifie toute l'architecture (voir *Intégration continue*). Pour les lancer soi-même, il faut une machine avec Docker Desktop (Windows 10/11, macOS) ou Docker Engine (Linux).
 
-Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance tout dans le bon ordre : mysql + configserver → eurekaserver → departement-service → departement-service-2 + teacher-service → getewayserver.
+Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance **10 conteneurs** dans le bon ordre : mysql + configserver → eurekaserver → departement-service → departement-service-2/-3 + teacher-service → teacher-service-2 + getewayserver.
 
 ```bash
 docker compose up --build     # 1er lancement : quelques minutes (compilation des 5 images)
@@ -174,14 +174,40 @@ docker compose down           # tout arrêter (les données MySQL sont gardées)
 docker compose down -v        # tout arrêter ET vider la base MySQL
 ```
 
-Les liens restent les mêmes : `http://localhost:8080/api/...` (passerelle), `http://localhost:8761` (Eureka), `http://localhost:8888` (Config Server). La 2ᵉ instance de departement-service est sur `http://localhost:8084`.
+Les liens restent les mêmes : `http://localhost:8080/api/...` (passerelle), `http://localhost:8761` (Eureka), `http://localhost:8888` (Config Server).
+
+#### Plusieurs instances : load balancing et scalabilité
+
+Pour répartir la charge et tenir une panne, les services métier tournent en **plusieurs instances** :
+
+| Service | Conteneurs | Ports sur la machine |
+|---|---|---|
+| departement-service | `departement-service`, `departement-service-2`, `departement-service-3` | 8082, 8084, 8085 |
+| teacher-service | `teacher-service`, `teacher-service-2` | 8083, 8086 |
+| getewayserver | `getewayserver` (point d'entrée unique) | 8080 |
+
+- **Même image, même configuration** : dans `docker-compose.yml`, chaque service a un modèle (`x-departement-service`, `x-teacher-service`). Une instance de plus ne prend que quelques lignes : un nom, un port sur la machine, un `depends_on`.
+- **Même port dans le conteneur** (8082 ou 8083), **port différent sur la machine** : `"8084:8082"`, `"8085:8082"`...
+- Toutes les instances **s'enregistrent dans Eureka sous le même nom**. Le tableau de bord http://localhost:8761 affiche 3 instances de `DEPARTEMENT-SERVICE` et 2 de `TEACHER-SERVICE`.
+- **Répartition** : la passerelle (`lb://...`) et OpenFeign demandent la liste des instances à Eureka et les appellent **à tour de rôle** (*round robin*). Sur 30 appels via la passerelle, chacune des 3 instances de departement-service en reçoit 10.
+- **Instances interchangeables** : elles partagent la même base MySQL (`departement_db` ou `teacher_db`) et ne gardent aucun état en mémoire. N'importe laquelle peut répondre à n'importe quelle requête.
+- **Démarrage échelonné** : la 1ʳᵉ instance démarre seule et crée les tables et les données de test, puis les autres démarrent. On évite ainsi les doublons.
+- **Panne d'une instance** : le retry de la passerelle et de teacher-service bascule sur une autre instance (voir *Tolérance aux pannes*). La passerelle abandonne une connexion au bout de 2 s (`httpclient.connect-timeout`, 45 s par défaut) avant de réessayer ailleurs.
+
+Pour voir la répartition, compter les requêtes reçues par chaque instance avec Actuator :
+
+```bash
+curl -G http://localhost:8084/actuator/metrics/http.server.requests --data-urlencode "tag=uri:/api/departements"
+```
+
+> La passerelle reste en **une seule instance** : les clients n'appellent qu'un seul port (8080). Pour la multiplier, il faudrait un répartiteur devant elle (nginx, ou le load balancer d'un cloud).
 
 #### Base de données MySQL
 
 Dans Docker, departement-service et teacher-service utilisent **MySQL** au lieu de H2 : les données sont **persistantes**. Elles survivent à un redémarrage, et sont stockées dans le volume Docker `mysql-data`.
 
 - **Un seul serveur MySQL** (image officielle `mysql:8.4`, téléchargée automatiquement), avec **une base par service** : `departement_db` et `teacher_db`, créées au premier démarrage.
-- Les **2 instances de departement-service partagent `departement_db`** : un département créé sur l'une est visible sur l'autre (avec H2, chaque instance a sa propre base en mémoire).
+- Les **instances d'un même service partagent sa base** : les 3 instances de departement-service utilisent `departement_db`, les 2 de teacher-service utilisent `teacher_db`. Un département créé sur l'une est visible sur les autres (avec H2, chaque instance a sa propre base en mémoire).
 - C'est le **profil `mysql`** des `application.yaml` qui remplace H2. `docker-compose.yml` l'active avec `SPRING_PROFILES_ACTIVE=mysql`. Sans ce profil (IntelliJ, `java -jar`), les services gardent H2.
 - Les données de test ne sont insérées que si la table est vide, pour ne pas les dupliquer à chaque redémarrage.
 - MySQL est accessible depuis la machine sur `localhost:3306` (utilisateur `root`, mot de passe `root` : valeurs de démonstration), par exemple avec DBeaver ou MySQL Workbench, ou en ligne de commande :
@@ -267,8 +293,8 @@ Grâce au *discovery locator*, chaque service enregistré dans Eureka est aussi 
 
 | Service | URL directe |
 |---|---|
-| departement-service | http://localhost:8082/api/departements (2ᵉ instance : http://localhost:8089/api/departements) |
-| teacher-service | http://localhost:8083/api/teachers |
+| departement-service | http://localhost:8082/api/departements (2ᵉ instance en local : 8089 ; dans Docker : 8084 et 8085) |
+| teacher-service | http://localhost:8083/api/teachers (dans Docker, 2ᵉ instance : 8086) |
 
 ---
 
@@ -745,10 +771,11 @@ Ses étapes, dans l'ordre :
 |---|---|---|
 | Construire les images | `docker compose build` | construit les 5 images avec les `Dockerfile` |
 | Lancer l'architecture | `docker compose up -d --wait --wait-timeout 300` | `-d` : en arrière-plan ; `--wait` : attend que les conteneurs soient démarrés, et *healthy* pour ceux qui ont un healthcheck (5 min au plus) |
-| Attendre l'enregistrement dans Eureka | boucle de `curl` toutes les 5 s | un conteneur démarré n'est pas encore utilisable : il doit s'enregistrer dans Eureka, puis la passerelle et teacher-service doivent relire le registre. On attend les **2 instances** de departement-service et une réponse 200 de `/api/teachers/1/departement` via la passerelle |
+| Attendre l'enregistrement dans Eureka | boucle de `curl` toutes les 5 s | un conteneur démarré n'est pas encore utilisable : il doit s'enregistrer dans Eureka, puis la passerelle et teacher-service doivent relire le registre. On attend les **3 instances** de departement-service, les **2 instances** de teacher-service et une réponse 200 de `/api/teachers/1/departement` via la passerelle |
 | Tester les services | fonction `check` (voir ci-dessous) | appels de bout en bout, comme un vrai client |
-| Tester la tolérance aux pannes | `docker compose stop departement-service-2`, puis 20 appels | grâce au retry du load balancer, les **20 appels doivent réussir** malgré l'instance arrêtée |
-| Logs des conteneurs | `docker compose logs` (si `failure()`) | en cas d'échec, les logs des 6 conteneurs s'affichent dans l'exécution |
+| Tester la répartition de charge | 30 appels via la passerelle, puis métrique Actuator `http.server.requests` de chaque instance | **chaque instance** de departement-service (3) et de teacher-service (2) doit avoir reçu une partie des appels |
+| Tester la tolérance aux pannes | `docker compose stop departement-service-2 teacher-service-2`, puis 20 appels | grâce au retry du load balancer, les **20 appels doivent réussir** malgré les instances arrêtées |
+| Logs des conteneurs | `docker compose logs` (si `failure()`) | en cas d'échec, les logs des 10 conteneurs s'affichent dans l'exécution |
 | Tout arrêter | `docker compose down` (si `always()`) | toujours exécutée, même après un échec |
 
 La fonction `check` appelle une URL avec `curl` et vérifie **le code HTTP et un texte attendu** dans la réponse. Sinon, elle affiche la réponse et fait échouer le job :
@@ -768,8 +795,9 @@ check POST http://localhost:8080/api/departements           400 "errors" '{}'
 | Validation des DTO | `POST :8080/api/departements` avec `{}` | 400 avec `errors` |
 | Configuration du Config Server | `GET :8080/api/teachers/author` | 200 |
 | Données dans MySQL | `docker compose exec mysql mysql ...` | `INFO` dans `departement_db`, `Dupont` dans `teacher_db` |
-| Base partagée par les 2 instances | `POST` CHIM via la passerelle, puis `GET :8082` et `GET :8084` | 201, puis 200 sur les deux instances |
-| Tolérance aux pannes | 20 × `GET :8080/api/teachers/1/departement` après l'arrêt d'une instance | 0 erreur |
+| Base partagée par les instances | `POST` CHIM via la passerelle, puis `GET :8082`, `:8084` et `:8085` ; `GET :8083` et `:8086` pour teacher-service | 201, puis 200 sur chaque instance |
+| Répartition de charge | 30 × `GET :8080/api/departements`, puis 30 × `GET :8080/api/teachers` | chaque instance a reçu au moins une requête |
+| Tolérance aux pannes | 20 × `GET :8080/api/teachers/1/departement` après l'arrêt d'une instance de chaque service | 0 erreur |
 
 ### Ce qui se passe après un `git push`
 
@@ -818,6 +846,7 @@ GitHub fournit automatiquement une image à l'adresse `.../workflows/ci.yml/badg
 - [x] Circuit breaker (Resilience4j) avec réponse de repli
 - [x] Docker : `Dockerfile` par service + `docker-compose.yml`, testés de bout en bout par la CI
 - [x] MySQL dans Docker (profil `mysql`, base partagée par les instances, données persistantes)
+- [x] Load balancing et scalabilité : 3 instances de departement-service, 2 de teacher-service, répartition vérifiée par la CI
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
 - [x] Tests unitaires (services, controllers, repository, circuit breaker) : 41 tests
