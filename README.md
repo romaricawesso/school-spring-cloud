@@ -81,6 +81,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | Spring Data JPA | accès aux données |
 | H2 | base de données en mémoire |
 | MySQL | base persistante, dans Docker (profil `mysql`) |
+| Spring Cloud Bus + RabbitMQ | refresh à chaud de la configuration sur toutes les instances, dans Docker |
 | Lombok | réduction du code (getters, builders…) |
 | Maven | build (wrapper `mvnw` inclus dans chaque service) |
 
@@ -96,6 +97,7 @@ client/          → client OpenFeign (teacher-service uniquement)
 | teacher-service | 8083 (dans Docker, 2ᵉ instance : 8086) |
 | configserver | 8888 |
 | mysql (Docker uniquement) | 3306 |
+| rabbitmq (Docker uniquement) | 5672 (AMQP), 15672 (console web) |
 
 ---
 
@@ -163,7 +165,7 @@ Au démarrage, un `CommandLineRunner` insère des données de test :
 
 > Docker n'est pas installé sur la machine de développement (Windows Server dans une machine virtuelle, sans virtualisation imbriquée). Ces fichiers sont testés **par la CI** : à chaque push, GitHub lance `docker compose up` et vérifie toute l'architecture (voir *Intégration continue*). Pour les lancer soi-même, il faut une machine avec Docker Desktop (Windows 10/11, macOS) ou Docker Engine (Linux).
 
-Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance **10 conteneurs** dans le bon ordre : mysql + configserver → eurekaserver → departement-service → departement-service-2/-3 + teacher-service → teacher-service-2 + getewayserver.
+Chaque service a son `Dockerfile`, qui compile le projet avec Maven dans l'image : Java et Maven n'ont pas besoin d'être installés. Le fichier `docker-compose.yml` à la racine lance **11 conteneurs** dans le bon ordre : mysql + rabbitmq → configserver → eurekaserver → departement-service → departement-service-2/-3 + teacher-service → teacher-service-2 + getewayserver.
 
 ```bash
 docker compose up --build     # 1er lancement : quelques minutes (compilation des 5 images)
@@ -556,7 +558,7 @@ git commit -am "Nouvelle valeur pour ..."
 git push
 ```
 
-Le configserver relit GitHub à chaque requête : il suffit de **redémarrer le service** concerné, pas le configserver.
+Le configserver relit GitHub à chaque requête. Pour que les services prennent la nouvelle valeur : **refresh à chaud** avec Spring Cloud Bus dans Docker (voir ci-dessous), sinon **redémarrer le service** concerné (pas le configserver).
 
 > Après un nouveau clone de `school-spring-cloud`, le dossier `config-repo/` est absent (il est ignoré). Pour l'obtenir : `git clone https://github.com/romaricawesso/config-repo.git`. Il n'est pas nécessaire pour lancer le projet : le configserver lit directement GitHub.
 
@@ -573,6 +575,55 @@ Voir ce que reçoit un service : http://localhost:8888/departement-service/defau
 | `qa` | `romaric musk [QA]` |
 | `prod` | `romaric musk[PROD]` |
 | Config Server arrêté | `romaric musk` (valeurs de secours locales) |
+
+### Refresh à chaud (Spring Cloud Bus + RabbitMQ)
+
+Sans le Bus, une nouvelle valeur dans `config-repo` demande de redémarrer chaque service, ou d'appeler `POST /actuator/refresh` sur **chacune** des 5 instances. Avec **Spring Cloud Bus**, **un seul appel** sur le Config Server suffit : il publie un message dans **RabbitMQ**, et toutes les instances le reçoivent et rechargent leur configuration, **sans redémarrage**.
+
+```
+   POST :8888/actuator/busrefresh
+               │
+               ▼
+        ┌──────────────┐   publie    ┌──────────┐   diffuse à toutes les instances
+        │ configserver │ ──────────► │ RabbitMQ │ ──────────┬──────────┬──────────┬──────────┐
+        └──────────────┘             └──────────┘           ▼          ▼          ▼          ▼
+                                     departement-service ×3 (8082, 8084, 8085)   teacher-service ×2 (8083, 8086)
+                                     → chacune relit sa configuration auprès du Config Server
+```
+
+Mise à jour d'une valeur, dans Docker :
+
+```bash
+# 1. modifier la valeur dans config-repo
+cd config-repo
+# ... modifier teacher-service.yaml (ex. author.name), puis :
+git commit -am "Nouvel auteur" && git push
+
+# 2. un seul appel : toutes les instances se rechargent
+curl -X POST http://localhost:8888/actuator/busrefresh
+
+# 3. nouvelle valeur, sans redémarrage
+curl http://localhost:8080/api/teachers/author
+```
+
+Ce qu'il a fallu mettre en place :
+
+| Élément | Où | Rôle |
+|---|---|---|
+| `spring-cloud-starter-bus-amqp` | `pom.xml` de configserver, departement-service et teacher-service | client du Bus sur RabbitMQ |
+| conteneur `rabbitmq` (`rabbitmq:4-management`) | `docker-compose.yml` | le broker de messages ; console web sur http://localhost:15672 (`guest` / `guest`) |
+| `spring.cloud.bus.enabled: ${BUS_ENABLED:false}` | `application.yaml` des 3 services | Bus actif **dans Docker** (`BUS_ENABLED=true`). Désactivé par défaut : les services démarrent sans RabbitMQ (IntelliJ, tests) |
+| `spring.rabbitmq.host: ${RABBITMQ_HOST:localhost}` | `application.yaml` des 3 services | adresse de RabbitMQ (`rabbitmq` dans Docker) |
+| `@RefreshScope` | `DepartementController`, `TeacherController` | recrée le controller après un refresh pour relire `@Value("${build.version}")` |
+
+- Les classes `@ConfigurationProperties` (`AuthorProperties`) se mettent à jour **toutes seules**, sans `@RefreshScope`.
+- Seules les valeurs lues dans `config-repo` changent à chaud. Une modification du `application.yaml` local, ou de réglages comme `server.port` ou `spring.datasource`, demande toujours un redémarrage.
+- Pour tester sans toucher à `config-repo`, `busenv` envoie une valeur à toutes les instances. Elle est gardée en mémoire et perdue au redémarrage :
+  ```bash
+  curl -X POST http://localhost:8888/actuator/busenv -H "Content-Type: application/json"        -d '{"name":"author.name","value":"Nouvel auteur"}'
+  ```
+- Hors Docker (IntelliJ), le Bus est désactivé, car aucun RabbitMQ ne tourne sur la machine de développement. Pour l'activer, il faut un RabbitMQ sur `localhost:5672` et la variable `BUS_ENABLED=true` sur chaque service.
+- Le refresh automatique à chaque `git push` (webhook GitHub vers `/monitor`) demanderait une adresse publique pour le Config Server : l'appel à `busrefresh` reste manuel.
 
 ### Fichiers d'exemple
 
@@ -774,8 +825,9 @@ Ses étapes, dans l'ordre :
 | Attendre l'enregistrement dans Eureka | boucle de `curl` toutes les 5 s | un conteneur démarré n'est pas encore utilisable : il doit s'enregistrer dans Eureka, puis la passerelle et teacher-service doivent relire le registre. On attend les **3 instances** de departement-service, les **2 instances** de teacher-service et une réponse 200 de `/api/teachers/1/departement` via la passerelle |
 | Tester les services | fonction `check` (voir ci-dessous) | appels de bout en bout, comme un vrai client |
 | Tester la répartition de charge | 30 appels via la passerelle, puis métrique Actuator `http.server.requests` de chaque instance | **chaque instance** de departement-service (3) et de teacher-service (2) doit avoir reçu une partie des appels |
+| Tester le refresh à chaud | `POST :8888/actuator/busenv`, puis `POST :8888/actuator/busrefresh` | **un seul appel** sur le Config Server : le message traverse RabbitMQ et les **5 instances** doivent l'appliquer |
 | Tester la tolérance aux pannes | `docker compose stop departement-service-2 teacher-service-2`, puis 20 appels | grâce au retry du load balancer, les **20 appels doivent réussir** malgré les instances arrêtées |
-| Logs des conteneurs | `docker compose logs` (si `failure()`) | en cas d'échec, les logs des 10 conteneurs s'affichent dans l'exécution |
+| Logs des conteneurs | `docker compose logs` (si `failure()`) | en cas d'échec, les logs des 11 conteneurs s'affichent dans l'exécution |
 | Tout arrêter | `docker compose down` (si `always()`) | toujours exécutée, même après un échec |
 
 La fonction `check` appelle une URL avec `curl` et vérifie **le code HTTP et un texte attendu** dans la réponse. Sinon, elle affiche la réponse et fait échouer le job :
@@ -797,6 +849,7 @@ check POST http://localhost:8080/api/departements           400 "errors" '{}'
 | Données dans MySQL | `docker compose exec mysql mysql ...` | `INFO` dans `departement_db`, `Dupont` dans `teacher_db` |
 | Base partagée par les instances | `POST` CHIM via la passerelle, puis `GET :8082`, `:8084` et `:8085` ; `GET :8083` et `:8086` pour teacher-service | 201, puis 200 sur chaque instance |
 | Répartition de charge | 30 × `GET :8080/api/departements`, puis 30 × `GET :8080/api/teachers` | chaque instance a reçu au moins une requête |
+| Refresh à chaud (Spring Cloud Bus) | `POST :8888/actuator/busenv` (author.name = `Bus CI`), puis `POST :8888/actuator/busrefresh` | les 5 instances renvoient `Bus CI` sur `/author`, et chacune écrit « Received remote refresh request » dans ses logs |
 | Tolérance aux pannes | 20 × `GET :8080/api/teachers/1/departement` après l'arrêt d'une instance de chaque service | 0 erreur |
 
 ### Ce qui se passe après un `git push`
@@ -847,6 +900,7 @@ GitHub fournit automatiquement une image à l'adresse `.../workflows/ci.yml/badg
 - [x] Docker : `Dockerfile` par service + `docker-compose.yml`, testés de bout en bout par la CI
 - [x] MySQL dans Docker (profil `mysql`, base partagée par les instances, données persistantes)
 - [x] Load balancing et scalabilité : 3 instances de departement-service, 2 de teacher-service, répartition vérifiée par la CI
+- [x] Refresh à chaud de la configuration avec Spring Cloud Bus + RabbitMQ (`/actuator/busrefresh`), vérifié par la CI
 - [x] Validation des DTO (`@NotBlank`, `@Size`, `@Pattern`, `@Valid`), erreurs 400 détaillées par champ
 - [x] Intégration continue avec GitHub Actions (build, tests, images Docker)
 - [x] Tests unitaires (services, controllers, repository, circuit breaker) : 41 tests

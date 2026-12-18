@@ -14,7 +14,11 @@
 # OpenFeign répartissent les appels entre elles (round robin). Les instances d'un
 # même service partagent la même base MySQL : elles sont interchangeables.
 #
-# Ordre de démarrage : mysql + configserver -> eurekaserver -> departement-service
+# Refresh à chaud (Spring Cloud Bus + RabbitMQ) : après un push dans config-repo,
+#   curl -X POST http://localhost:8888/actuator/busrefresh
+# -> les 5 instances relisent leur configuration, sans redémarrage.
+#
+# Ordre de démarrage : mysql + rabbitmq -> configserver -> eurekaserver -> departement-service
 #   -> departement-service-2/-3 + teacher-service -> teacher-service-2 + getewayserver
 # Chaque service attend que les précédents soient "healthy".
 
@@ -35,11 +39,16 @@ x-mysql-env: &mysql-env
   DB_USERNAME: root
   DB_PASSWORD: root    # mot de passe de démonstration, à ne pas utiliser en production
 
+# Spring Cloud Bus : refresh à chaud de toutes les instances via RabbitMQ
+x-bus-env: &bus-env
+  BUS_ENABLED: "true"
+  RABBITMQ_HOST: rabbitmq
+
 # Modèle commun à toutes les instances de departement-service
 x-departement-service: &departement-service
   build: ./departement-service
   environment:
-    <<: [*client-env, *mysql-env]
+    <<: [*client-env, *mysql-env, *bus-env]
   healthcheck:
     <<: *port-check
     test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8082"]
@@ -48,7 +57,7 @@ x-departement-service: &departement-service
 x-teacher-service: &teacher-service
   build: ./teacher-service
   environment:
-    <<: [*client-env, *mysql-env]
+    <<: [*client-env, *mysql-env, *bus-env]
   healthcheck:
     <<: *port-check
     test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8083"]
@@ -73,11 +82,30 @@ services:
       retries: 30
       start_period: 20s
 
+  # Broker de messages du Spring Cloud Bus : le Config Server y publie l'ordre de
+  # refresh, toutes les instances le reçoivent.
+  rabbitmq:
+    image: rabbitmq:4-management   # image officielle + console web
+    ports:
+      - "5672:5672"     # protocole AMQP (utilisé par les services)
+      - "15672:15672"   # console web : http://localhost:15672 (guest / guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
   configserver:
     build: ./configserver
     ports:
       - "8888:8888"
     # Lit la configuration sur GitHub (romaricawesso/config-repo) : il faut Internet
+    environment:
+      <<: *bus-env      # expose POST /actuator/busrefresh
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     healthcheck:
       <<: *port-check
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8888"]

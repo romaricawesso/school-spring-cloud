@@ -21,7 +21,25 @@ spring:
           # username: romaricawesso
           # password: ${GITHUB_TOKEN}
 
+    # --- Spring Cloud Bus (refresh à chaud) -------------------------------------
+    # Après un push dans config-repo : POST http://localhost:8888/actuator/busrefresh
+    # -> message publié dans RabbitMQ -> TOUTES les instances des services relisent
+    # leur configuration, sans redémarrage.
+    # Activé par docker-compose (BUS_ENABLED=true) ; désactivé par défaut pour que le
+    # Config Server démarre sans RabbitMQ (IntelliJ, tests).
+    bus:
+      enabled: ${BUS_ENABLED:false}
+
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}   # RABBITMQ_HOST : fixée par docker-compose
+    port: 5672
+    username: guest                    # compte par défaut de RabbitMQ (démonstration)
+    password: guest
+
 management:
+  health:
+    rabbit:
+      enabled: ${BUS_ENABLED:false}   # état de RabbitMQ dans /actuator/health, seulement si le Bus est actif
   endpoints:
     web:
       exposure:

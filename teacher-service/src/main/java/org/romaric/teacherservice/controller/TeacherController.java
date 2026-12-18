@@ -8,12 +8,17 @@ import org.romaric.teacherservice.dto.TeacherResponseDTO;
 import org.romaric.teacherservice.service.TeacherService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cloud.context.config.annotation.RefreshScope;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+// @RefreshScope : après un refresh (Spring Cloud Bus), le controller est recréé et
+// les champs @Value (build.version) sont relus. AuthorProperties (@ConfigurationProperties)
+// se met à jour tout seul, sans cette annotation.
+@RefreshScope
 @RestController
 @RequestMapping("/api/teachers")
 @RequiredArgsConstructor

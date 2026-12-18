@@ -6,7 +6,7 @@
 #   2. si tout passe, construit les 5 images Docker, lance toute l'architecture
 #      avec docker compose et la teste de bout en bout (job "docker") :
 #      Config Server, Eureka, passerelle, OpenFeign, validation, MySQL,
-#      répartition de charge entre les instances, tolérance aux pannes.
+#      répartition de charge, refresh à chaud (Spring Cloud Bus), tolérance aux pannes.
 #
 # Résultats : onglet "Actions" du dépôt GitHub.
 
@@ -197,6 +197,45 @@ jobs:
           repartition /api/departements 8082 8084 8085
           echo "--- teacher-service (2 instances)"
           repartition /api/teachers 8083 8086
+
+      # Spring Cloud Bus : UN seul appel sur le Config Server, et le message passe par
+      # RabbitMQ jusqu'aux 5 instances (3 departement-service + 2 teacher-service).
+      - name: Tester le refresh à chaud (Spring Cloud Bus + RabbitMQ)
+        run: |
+          # api <port> : chemin de l'API selon l'instance (departements ou teachers)
+          api() { case $1 in 808[245]) echo "departements" ;; *) echo "teachers" ;; esac; }
+          PORTS="8082 8084 8085 8083 8086"
+
+          echo "--- 1. busenv : nouvelle valeur de author.name envoyée à toutes les instances"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8888/actuator/busenv \
+                   -H "Content-Type: application/json" -d '{"name":"author.name","value":"Bus CI"}' || true)
+          echo "POST :8888/actuator/busenv -> HTTP $code"
+          [ "$code" = "204" ] || [ "$code" = "200" ] || { echo "ÉCHEC : busenv refusé"; exit 1; }
+          for port in $PORTS; do
+            ok=0
+            for i in $(seq 1 15); do    # le message met un peu de temps à traverser RabbitMQ
+              curl -s -o author.txt "http://localhost:$port/api/$(api $port)/author" || true
+              if grep -q "Bus CI" author.txt; then ok=1; break; fi
+              sleep 2
+            done
+            [ "$ok" = 1 ] && echo "OK    instance :$port -> author.name = Bus CI" \
+                          || { echo "ÉCHEC : l'instance :$port n'a pas reçu la nouvelle valeur"; exit 1; }
+          done
+
+          echo "--- 2. busrefresh : toutes les instances relisent leur configuration"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8888/actuator/busrefresh || true)
+          echo "POST :8888/actuator/busrefresh -> HTTP $code"
+          [ "$code" = "204" ] || [ "$code" = "200" ] || { echo "ÉCHEC : busrefresh refusé"; exit 1; }
+          for service in departement-service departement-service-2 departement-service-3 teacher-service teacher-service-2; do
+            ok=0
+            for i in $(seq 1 15); do
+              docker compose logs --no-color "$service" > service.log 2>&1 || true   # fichier : pas de "| grep -q" (SIGPIPE + pipefail)
+              if grep -q "Received remote refresh request" service.log; then ok=1; break; fi
+              sleep 2
+            done
+            [ "$ok" = 1 ] && echo "OK    $service a reçu l'ordre de refresh" \
+                          || { echo "ÉCHEC : $service n'a pas reçu l'ordre de refresh"; exit 1; }
+          done
 
       # On arrête une instance de chaque service : grâce au retry du load balancer
       # (passerelle et OpenFeign), les appels doivent continuer à réussir sans erreur.

@@ -10,7 +10,9 @@ import org.romaric.teacherservice.exceptions.TeacherNotFoundException;
 import org.romaric.teacherservice.repository.TeacherRepository;
 import org.romaric.teacherservice.service.TeacherService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.cloud.autoconfigure.RefreshAutoConfiguration;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -28,6 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Tests de la couche web seule (@WebMvcTest) : controller + validation des DTO
  * + GlobalExceptionHandler. Le service est simulé, pas de base ni d'Eureka.
  */
+// Le controller est en @RefreshScope : la tranche @WebMvcTest ne charge pas ce scope,
+// on l'ajoute explicitement
+@ImportAutoConfiguration(RefreshAutoConfiguration.class)
 @WebMvcTest(controllers = TeacherController.class,
         properties = "spring.cloud.config.enabled=false")   // pas d'appel au Config Server
 class TeacherControllerTest {

@@ -17,6 +17,21 @@ spring:
   #   active: qa
 
 
+  # --- Spring Cloud Bus (refresh à chaud) ---------------------------------------
+  # POST http://localhost:8888/actuator/busrefresh -> le Config Server publie un
+  # message dans RabbitMQ -> TOUTES les instances relisent leur configuration.
+  # Activé par docker-compose (BUS_ENABLED=true) ; désactivé par défaut pour que le
+  # service démarre sans RabbitMQ (IntelliJ, tests).
+  cloud:
+    bus:
+      enabled: ${BUS_ENABLED:false}
+
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}   # RABBITMQ_HOST : fixée par docker-compose
+    port: 5672
+    username: guest                    # compte par défaut de RabbitMQ (démonstration)
+    password: guest
+
   datasource:
     url: jdbc:h2:mem:departement-db
     username: sa
@@ -48,6 +63,9 @@ eureka:
     lease-expiration-duration-in-seconds: 15  # déclaré mort après 15 s sans heartbeat (défaut 90 s)
 
 management:
+  health:
+    rabbit:
+      enabled: ${BUS_ENABLED:false}   # état de RabbitMQ dans /actuator/health, seulement si le Bus est actif
   endpoints:
     web:
       exposure:
